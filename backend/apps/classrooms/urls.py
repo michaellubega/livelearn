@@ -1,9 +1,13 @@
 from django.urls import path
-from .views import SubjectListView, LessonListCreateView, LessonJoinTokenView, PublicLessonListView, PublicLessonJoinView, PublicLessonHostView, PublicWaitingRoomRequestView, PublicWaitingRoomStatusView, PublicWaitingRoomQueueView, PublicWaitingRoomDecisionView, TeacherWaitingRoomQueueView, TeacherWaitingRoomDecisionView, TeacherMoveParticipantToWaitingRoomView, TeacherSpeakingPermissionView, TeacherScreenShareTokenView, LessonMessagesView, LessonHandRaiseView, TeacherParticipantModerationView, LessonParticipantSubscriptionStatusView, LessonLeaveView, TeacherEndLessonView, LessonRecordingsRemovedView
+from .views import SubjectListView, LessonListCreateView, LessonJoinTokenView, PublicLessonListView, PublicLessonJoinView, PublicLessonHostView, PublicWaitingRoomRequestView, PublicWaitingRoomStatusView, PublicWaitingRoomQueueView, PublicWaitingRoomDecisionView, TeacherWaitingRoomQueueView, TeacherWaitingRoomDecisionView, TeacherMoveParticipantToWaitingRoomView, TeacherSpeakingPermissionView, TeacherScreenShareTokenView, LessonMessagesView, LessonHandRaiseView, TeacherParticipantModerationView, LessonParticipantSubscriptionStatusView, LessonLeaveView, TeacherEndLessonView, LessonRecordingsRemovedView, LibraryBookListView, LibraryBookDetailView, LibraryBookFileView, LessonBookShareView, ClassroomFeedbackView
 urlpatterns = [
     path("subjects/", SubjectListView.as_view(), name="subject-list"),
     path("lessons/", LessonListCreateView.as_view(), name="lesson-list-create"),
     path("recordings/", LessonRecordingsRemovedView.as_view(), name="recording-list"),
+    path("books/", LibraryBookListView.as_view(), name="library-book-list"),
+    path("books/<uuid:book_id>/", LibraryBookDetailView.as_view(), name="library-book-detail"),
+    path("books/<uuid:book_id>/file/", LibraryBookFileView.as_view(), name="library-book-file"),
+    path("feedback/", ClassroomFeedbackView.as_view(), name="classroom-feedback"),
     path("lessons/<uuid:lesson_id>/join-token/", LessonJoinTokenView.as_view(), name="lesson-join-token"),
     path("public-lessons/", PublicLessonListView.as_view(), name="public-lesson-list"),
     path("public-lessons/<uuid:lesson_id>/join-token/", PublicLessonJoinView.as_view(), name="public-lesson-join"),
@@ -20,6 +24,7 @@ urlpatterns = [
     path("lessons/<uuid:lesson_id>/participant-subscriptions/", LessonParticipantSubscriptionStatusView.as_view(), name="lesson-participant-subscriptions"),
     path("lessons/<uuid:lesson_id>/screen-share-token/", TeacherScreenShareTokenView.as_view(), name="teacher-screen-share-token"),
     path("lessons/<uuid:lesson_id>/messages/", LessonMessagesView.as_view(), name="lesson-messages"),
+    path("lessons/<uuid:lesson_id>/book-share/", LessonBookShareView.as_view(), name="lesson-book-share"),
     path("lessons/<uuid:lesson_id>/hand-raise/", LessonHandRaiseView.as_view(), name="lesson-hand-raise"),
     path("lessons/<uuid:lesson_id>/leave/", LessonLeaveView.as_view(), name="lesson-leave"),
     path("lessons/<uuid:lesson_id>/end/", TeacherEndLessonView.as_view(), name="lesson-end"),

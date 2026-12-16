@@ -34,9 +34,13 @@ export default function ProfilePage() {
         setLastName(data.last_name || "");
         setPhone(data.phone_number || "");
         setMessage("");
-        apiRequest<SubscriptionAccess>("/payments/subscription/status/", {}, true)
-          .then(setSubscription)
-          .catch(() => setSubscription({ has_access: false, is_vip: false, subscription: null }));
+        if (data.role === "student") {
+          apiRequest<SubscriptionAccess>("/payments/subscription/status/", {}, true)
+            .then(setSubscription)
+            .catch(() => setSubscription({ has_access: false, is_vip: false, subscription: null }));
+        } else {
+          setSubscription(null);
+        }
       })
       .catch(error => {
         clearTokens();
@@ -65,6 +69,7 @@ export default function ProfilePage() {
   const initials = [firstName, lastName].filter(Boolean).map(part => part[0]).join("").toUpperCase() || "U";
   const fullName = [firstName, lastName].filter(Boolean).join(" ") || "Your name";
   const roleLabel = user?.role === "lecturer" ? "Teacher" : user?.role === "admin" ? "Administrator" : "Student";
+  const showSubscription = user?.role === "student";
   const subscriptionLabel = subscription ? (subscription.has_access ? (subscription.is_vip ? "VIP access" : "Subscribed") : "Not subscribed") : "Checking…";
 
   return (
@@ -83,7 +88,9 @@ export default function ProfilePage() {
               <div className="ll-identity-copy">
                 <div className="ll-identity-tags">
                   <h1 className="ll-headline-md">{fullName}</h1>
-                  <span className="ll-chip"><Icon name="badge" size={15} />{subscription?.has_access ? "Subscriber · Active" : "Learner"}</span>
+                  {showSubscription && (
+                    <span className="ll-chip"><Icon name="badge" size={15} />{subscription?.has_access ? "Subscriber · Active" : "Learner"}</span>
+                  )}
                   <span className="ll-chip ll-chip-neutral">{roleLabel}</span>
                 </div>
                 <p className="ll-body ll-muted">{user.email} · Africa/Kampala (EAT)</p>
@@ -99,17 +106,19 @@ export default function ProfilePage() {
           <section className="ll-grid ll-grid-3" aria-label="Account overview">
             <div className="ll-stat"><strong>Active</strong><span>Account status</span></div>
             <div className="ll-stat"><strong>{roleLabel}</strong><span>Account type</span></div>
-            <div className="ll-stat"><strong>{subscription ? (subscription.has_access ? "Active" : "None") : "—"}</strong><span>Subscription</span></div>
+            <div className="ll-stat"><strong>{showSubscription ? (subscription ? (subscription.has_access ? "Active" : "None") : "—") : "Full"}</strong><span>{showSubscription ? "Subscription" : "Lesson access"}</span></div>
           </section>
 
           <div className="ll-grid ll-grid-2">
             <section className="ll-card ll-card-body">
-              <h2 className="ll-title-lg">Subscription &amp; notifications</h2>
+              <h2 className="ll-title-lg">{showSubscription ? "Subscription & notifications" : "Notifications"}</h2>
               <div>
-                <div className="ll-detail-row">
-                  <span className="ll-body">Subscriber status</span>
-                  <span className="ll-label" style={{ color: subscription?.has_access ? "var(--ll-primary)" : "var(--ll-on-surface-variant)" }}>{subscriptionLabel}</span>
-                </div>
+                {showSubscription && (
+                  <div className="ll-detail-row">
+                    <span className="ll-body">Subscriber status</span>
+                    <span className="ll-label" style={{ color: subscription?.has_access ? "var(--ll-primary)" : "var(--ll-on-surface-variant)" }}>{subscriptionLabel}</span>
+                  </div>
+                )}
                 <div className="ll-detail-row">
                   <span className="ll-body">Class reminders</span>
                   <span className="ll-label" style={{ color: "var(--ll-primary)" }}>Enabled</span>
@@ -118,13 +127,13 @@ export default function ProfilePage() {
                   <span className="ll-body">Android push notifications</span>
                   <span className="ll-label" style={{ color: "var(--ll-primary)" }}>Enabled</span>
                 </div>
-                {subscription?.subscription && (
+                {showSubscription && subscription?.subscription && (
                   <p className="ll-body-sm ll-muted" style={{ marginTop: 10 }}>
                     Valid {subscription.subscription.starts_on} – {subscription.subscription.ends_on}
                   </p>
                 )}
               </div>
-              {!subscription?.has_access && subscription && (
+              {showSubscription && !subscription?.has_access && subscription && (
                 <Link className="ll-btn ll-btn-primary ll-btn-sm" href="/subscription">View subscription options</Link>
               )}
             </section>

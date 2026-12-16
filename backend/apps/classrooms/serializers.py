@@ -1,5 +1,5 @@
 from rest_framework import serializers
-from .models import Subject, LiveLesson
+from .models import Subject, LiveLesson, LibraryBook
 
 class SubjectSerializer(serializers.ModelSerializer):
     assigned_teacher = serializers.SerializerMethodField()
@@ -22,3 +22,18 @@ class LiveLessonSerializer(serializers.ModelSerializer):
         read_only_fields = ("teacher", "status", "is_public")
     def get_teacher_name(self, obj):
         return (obj.teacher.get_full_name() or obj.teacher.email) if obj.teacher_id else "Science Hub Host"
+
+
+class LibraryBookSerializer(serializers.ModelSerializer):
+    subject_name = serializers.CharField(source="subject.name", read_only=True, allow_null=True)
+    teacher_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = LibraryBook
+        fields = (
+            "id", "title", "author", "description", "subject", "subject_name",
+            "teacher_name", "original_name", "content_type", "file_size", "created_at",
+        )
+
+    def get_teacher_name(self, obj):
+        return (obj.teacher.get_full_name() or obj.teacher.email) if obj.teacher_id else "Teacher"

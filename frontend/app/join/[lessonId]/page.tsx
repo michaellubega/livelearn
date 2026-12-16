@@ -15,7 +15,7 @@ type GuestConnection = {
   room_name: string;
   token: string;
   teacher_identity: string;
-  lesson: { title: string; subject_name: string | null };
+  lesson: { title: string; subject_name: string | null; starts_at?: string; duration_minutes?: number };
 };
 
 export default function GuestLessonJoinPage() {
@@ -53,6 +53,8 @@ export default function GuestLessonJoinPage() {
           lessonId={lessonId}
           role="student"
           teacherIdentity={connection.teacher_identity}
+          startsAt={connection.lesson.starts_at}
+          durationMinutes={connection.lesson.duration_minutes}
           guest
           onLeave={() => setConnection(null)}
         />

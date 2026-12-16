@@ -8,6 +8,8 @@ from .models import (
     SubjectEnrolment,
     WaitingRoomEntry,
     LessonRecording,
+    LibraryBook,
+    ClassroomFeedback,
 )
 
 
@@ -88,3 +90,22 @@ class LessonRecordingAdmin(admin.ModelAdmin):
     list_filter = ("status", "is_enabled", "created_at")
     search_fields = ("lesson__title", "lesson__topic", "lesson__subtopic", "object_key")
     readonly_fields = ("egress_id", "object_key", "created_at", "completed_at")
+
+
+@admin.register(LibraryBook)
+class LibraryBookAdmin(admin.ModelAdmin):
+    list_display = ("title", "author", "teacher", "subject", "content_type", "file_size", "is_active", "created_at")
+    list_filter = ("is_active", "content_type", "subject", "created_at")
+    search_fields = ("title", "author", "description", "teacher__email", "original_name")
+    readonly_fields = ("created_at", "file_size", "content_type", "original_name")
+    list_per_page = 30
+
+
+@admin.register(ClassroomFeedback)
+class ClassroomFeedbackAdmin(admin.ModelAdmin):
+    list_display = ("kind", "user", "lesson", "page", "created_at")
+    list_filter = ("kind", "created_at")
+    search_fields = ("message", "user__email", "page")
+    readonly_fields = ("user", "lesson", "kind", "message", "page", "created_at")
+    date_hierarchy = "created_at"
+    list_per_page = 30

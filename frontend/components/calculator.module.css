@@ -1,0 +1,153 @@
+.panel {
+  position: fixed;
+  right: 24px;
+  bottom: 104px;
+  z-index: 80;
+  width: min(360px, calc(100vw - 28px));
+  padding: 14px;
+  border-radius: 22px;
+  border: 1px solid rgba(190, 201, 194, 0.8);
+  background: #f4fff6;
+  box-shadow: 0 24px 70px rgba(6, 37, 27, 0.28);
+  color: #15251e;
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 2px 4px 10px;
+}
+
+.title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #00513c;
+}
+
+.icon {
+  font-size: 20px;
+  line-height: 1;
+}
+
+.close {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: 50%;
+  background: #e9f3ec;
+  color: #486458;
+  font-size: 14px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.display {
+  min-height: 78px;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: 4px;
+  padding: 12px 14px;
+  margin-bottom: 10px;
+  border-radius: 16px;
+  background: #15251e;
+  color: #e9fff2;
+  text-align: right;
+  overflow: hidden;
+}
+
+.expression {
+  min-height: 20px;
+  font-size: 13px;
+  color: rgba(233, 255, 242, 0.62);
+  overflow-wrap: anywhere;
+}
+
+.result {
+  font-size: 30px;
+  font-weight: 700;
+  line-height: 1.1;
+  overflow-wrap: anywhere;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.key {
+  min-height: 44px;
+  border: 1px solid rgba(190, 201, 194, 0.55);
+  border-radius: 13px;
+  background: #e9f3ec;
+  color: #15251e;
+  font-size: 15px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform 0.08s ease, background 0.12s ease;
+}
+
+.key:active {
+  transform: scale(0.97);
+}
+
+.number {
+  background: #ffffff;
+}
+
+.operator {
+  background: #caeada;
+  color: #00513c;
+}
+
+.soft {
+  background: #dff6e7;
+  color: #176b52;
+  font-size: 13px;
+}
+
+.danger {
+  background: #ffdad6;
+  color: #93000a;
+}
+
+.equals {
+  background: #00513c;
+  color: #ffffff;
+  border-color: #00513c;
+}
+
+.hint {
+  margin: 10px 4px 0;
+  font-size: 10px;
+  line-height: 1.45;
+  color: #52675b;
+}
+
+@media (max-width: 720px) {
+  .panel {
+    right: 8px;
+    left: 8px;
+    bottom: calc(92px + env(safe-area-inset-bottom));
+    width: auto;
+    padding: 12px;
+  }
+
+  .key {
+    min-height: 42px;
+  }
+
+  .result {
+    font-size: 26px;
+  }
+}

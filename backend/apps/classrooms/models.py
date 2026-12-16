@@ -182,3 +182,59 @@ class LessonRecording(models.Model):
 
     def __str__(self):
         return f"Recording: {self.lesson.title} ({self.status})"
+
+
+class LibraryBook(models.Model):
+    """A book uploaded by a teacher and available in the classroom library."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    teacher = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="library_books")
+    subject = models.ForeignKey(Subject, null=True, blank=True, on_delete=models.SET_NULL, related_name="library_books")
+    title = models.CharField(max_length=180)
+    author = models.CharField(max_length=160, blank=True)
+    description = models.TextField(blank=True)
+    file = models.FileField(upload_to="library/books/")
+    original_name = models.CharField(max_length=255, blank=True)
+    content_type = models.CharField(max_length=120, blank=True)
+    file_size = models.PositiveBigIntegerField(default=0)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("-created_at",)
+
+    def __str__(self):
+        return f"{self.title} — {self.teacher}"
+
+
+class LessonBookShare(models.Model):
+    """The book currently projected to a live classroom."""
+
+    lesson = models.OneToOneField(LiveLesson, on_delete=models.CASCADE, related_name="book_share")
+    book = models.ForeignKey(LibraryBook, on_delete=models.CASCADE, related_name="lesson_shares")
+    shared_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="shared_library_books")
+    shared_at = models.DateTimeField(auto_now=True)
+    is_active = models.BooleanField(default=True)
+
+    def __str__(self):
+        return f"{self.book.title} — {self.lesson}"
+
+
+class ClassroomFeedback(models.Model):
+    class Kind(models.TextChoices):
+        SUGGESTION = "suggestion", "Feature suggestion"
+        BUG = "bug", "Bug report"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="classroom_feedback")
+    lesson = models.ForeignKey(LiveLesson, null=True, blank=True, on_delete=models.SET_NULL, related_name="feedback")
+    kind = models.CharField(max_length=16, choices=Kind.choices)
+    message = models.TextField()
+    page = models.CharField(max_length=160, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("-created_at",)
+
+    def __str__(self):
+        return f"{self.kind}: {self.message[:60]}"

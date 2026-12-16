@@ -634,18 +634,20 @@ export default function MobileAppPage() {
 
                 </span>
               </button>
-              <button type="button" className={m.actionCard} onClick={() => setTab("subscription")}>
-                <span
-                  className={m.actionIcon}
-                  style={{ background: "#f4ecfb", color: "#6b3f9e" }}
-                >
-                  <Icon name="spark" />
-                </span>
-                <span className={m.actionText}>
-                  <span className={m.actionTitle}>Subscription</span>
+              {!isTeacher && (
+                <button type="button" className={m.actionCard} onClick={() => setTab("subscription")}>
+                  <span
+                    className={m.actionIcon}
+                    style={{ background: "#f4ecfb", color: "#6b3f9e" }}
+                  >
+                    <Icon name="spark" />
+                  </span>
+                  <span className={m.actionText}>
+                    <span className={m.actionTitle}>Subscription</span>
 
-                </span>
-              </button>
+                  </span>
+                </button>
+              )}
             </div>
 
             <section>
@@ -684,7 +686,7 @@ export default function MobileAppPage() {
           </>
         )}
 
-        {tab === "subscription" && (
+        {!isTeacher && tab === "subscription" && (
           <>
             <div className={m.heading}>
               <button type="button" className={m.smallButton} onClick={() => setTab("profile")}>← Profile</button>
@@ -1029,18 +1031,20 @@ export default function MobileAppPage() {
 
                 </span>
               </button>
-              <button type="button" className={m.actionCard} onClick={() => setTab("subscription")}>
-                <span
-                  className={m.actionIcon}
-                  style={{ background: "#f4ecfb", color: "#6b3f9e" }}
-                >
-                  <Icon name="spark" />
-                </span>
-                <span className={m.actionText}>
-                  <span className={m.actionTitle}>Subscription</span>
+              {!isTeacher && (
+                <button type="button" className={m.actionCard} onClick={() => setTab("subscription")}>
+                  <span
+                    className={m.actionIcon}
+                    style={{ background: "#f4ecfb", color: "#6b3f9e" }}
+                  >
+                    <Icon name="spark" />
+                  </span>
+                  <span className={m.actionText}>
+                    <span className={m.actionTitle}>Subscription</span>
 
-                </span>
-              </button>
+                  </span>
+                </button>
+              )}
             </div>
 
             <button
@@ -1131,9 +1135,9 @@ export default function MobileAppPage() {
                     <input className={m.fieldInput} value={formSubtopic} onChange={(event) => setFormSubtopic(event.target.value)} maxLength={180} placeholder="e.g. Quadratic equations" required />
                   </label>
                   <section className={m.composerSection}>
-                    <span className={m.composerSectionLabel}>Access</span>
+                    <span className={m.composerSectionLabel}>Who can join?</span>
                     <div className={m.composerOptionGrid}>
-                      <button type="button" className={`${m.composerOption} ${formFree ? m.composerOptionActive : ""}`} aria-pressed={formFree} onClick={() => setFormFree(true)}>Free</button>
+                      <button type="button" className={`${m.composerOption} ${formFree ? m.composerOptionActive : ""}`} aria-pressed={formFree} onClick={() => setFormFree(true)}>Everyone</button>
                       <button type="button" className={`${m.composerOption} ${!formFree ? m.composerOptionActive : ""}`} aria-pressed={!formFree} onClick={() => setFormFree(false)}>Subscribers</button>
                     </div>
                   </section>

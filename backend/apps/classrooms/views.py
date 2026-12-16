@@ -2,7 +2,9 @@ import os
 import secrets
 import uuid
 from datetime import timedelta
+from pathlib import Path
 from django.contrib.auth import get_user_model
+from django.http import FileResponse
 from django.utils import timezone
 from django.db import connection, transaction
 from django.db.models import Q
@@ -10,8 +12,8 @@ from rest_framework import generics, permissions, status
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from .models import Subject, SubjectTeachingAssignment, SubjectEnrolment, LiveLesson, LiveMeeting, LessonAttendance, WaitingRoomEntry, ClassroomMessage, ClassroomHandRaise
-from .serializers import SubjectSerializer, LiveLessonSerializer
+from .models import Subject, SubjectTeachingAssignment, SubjectEnrolment, LiveLesson, LiveMeeting, LessonAttendance, WaitingRoomEntry, ClassroomMessage, ClassroomHandRaise, LibraryBook, LessonBookShare, ClassroomFeedback
+from .serializers import SubjectSerializer, LiveLessonSerializer, LibraryBookSerializer
 from .services import create_or_get_meeting, issue_livekit_token, issue_livekit_guest_token, remove_livekit_participant, set_livekit_participant_publish_permission, end_livekit_room, mute_livekit_participant_tracks, send_livekit_data, stop_livekit_recording
 from apps.payments.services import user_has_subscription_access
 
@@ -906,4 +908,190 @@ class LessonRecordingsRemovedView(APIView):
 
     def get(self, request):
         return Response({"results": [], "detail": "Lesson recordings are no longer available."})
+
+
+BOOK_CONTENT_TYPES = {
+    "application/pdf",
+    "image/png",
+    "image/jpeg",
+    "image/webp",
+    "image/gif",
+}
+BOOK_MAX_BYTES = 30 * 1024 * 1024
+
+
+def _book_payload(book):
+    return LibraryBookSerializer(book).data if book else None
+
+
+class LibraryBookListView(APIView):
+    """Teacher-owned classroom library. Every signed-in learner can read it."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        books = LibraryBook.objects.filter(is_active=True).select_related("teacher", "subject")
+        search = (request.query_params.get("search") or "").strip()
+        if search:
+            books = books.filter(
+                Q(title__icontains=search)
+                | Q(author__icontains=search)
+                | Q(description__icontains=search)
+            )
+        if request.query_params.get("mine") in {"1", "true"}:
+            books = books.filter(teacher=request.user)
+        return Response({"books": LibraryBookSerializer(books[:300], many=True).data})
+
+    def post(self, request):
+        if not _has_teacher_privileges(request.user):
+            raise PermissionDenied("Only teachers can upload books to the library.")
+        upload = request.FILES.get("file")
+        if not upload:
+            raise ValidationError({"file": "Choose a PDF or image file to upload."})
+        if upload.size > BOOK_MAX_BYTES:
+            raise ValidationError({"file": "Books must be smaller than 30 MB."})
+        content_type = (upload.content_type or "").split(";")[0].strip().lower()
+        if not content_type:
+            import mimetypes
+            content_type = mimetypes.guess_type(upload.name)[0] or ""
+        if content_type not in BOOK_CONTENT_TYPES:
+            raise ValidationError({"file": "Upload a PDF, PNG, JPG, WEBP or GIF book."})
+        title = (request.data.get("title") or Path(upload.name).stem or "Untitled book").strip()[:180]
+        author = (request.data.get("author") or "").strip()[:160]
+        description = (request.data.get("description") or "").strip()
+        subject = None
+        subject_id = (request.data.get("subject") or "").strip()
+        if subject_id:
+            subject = Subject.objects.filter(id=subject_id).first()
+        book = LibraryBook.objects.create(
+            teacher=request.user,
+            subject=subject,
+            title=title or "Untitled book",
+            author=author,
+            description=description,
+            file=upload,
+            original_name=upload.name[:255],
+            content_type=content_type,
+            file_size=upload.size,
+        )
+        return Response({"book": LibraryBookSerializer(book).data}, status=status.HTTP_201_CREATED)
+
+
+class LibraryBookDetailView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def delete(self, request, book_id):
+        book = LibraryBook.objects.filter(id=book_id).first()
+        if not book:
+            return Response({"detail": "Book not found."}, status=status.HTTP_404_NOT_FOUND)
+        if book.teacher_id != request.user.pk and not _has_teacher_privileges(request.user):
+            raise PermissionDenied("You can only remove books you uploaded.")
+        book.is_active = False
+        book.save(update_fields=("is_active",))
+        if book.file:
+            book.file.delete(save=False)
+        book.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class LibraryBookFileView(APIView):
+    """Stream a private library file to an authenticated reader."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request, book_id):
+        book = LibraryBook.objects.filter(id=book_id, is_active=True).first()
+        if not book or not book.file:
+            return Response({"detail": "Book not found."}, status=status.HTTP_404_NOT_FOUND)
+        as_attachment = request.query_params.get("download") in {"1", "true"}
+        return FileResponse(
+            book.file.open("rb"),
+            content_type=book.content_type or "application/octet-stream",
+            as_attachment=as_attachment,
+            filename=book.original_name or book.file.name.rsplit("/", 1)[-1],
+        )
+
+
+class LessonBookShareView(APIView):
+    """Project one library book to the classroom screen."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def _lesson(self, lesson_id):
+        _complete_expired_lessons()
+        lesson = LiveLesson.objects.filter(id=lesson_id, status=LiveLesson.Status.SCHEDULED).first()
+        if not lesson or lesson.ends_at <= timezone.now():
+            return None
+        return lesson
+
+    def _member(self, lesson, user):
+        return _has_teacher_privileges(user) or LessonAttendance.objects.filter(lesson=lesson, user=user).exists()
+
+    def get(self, request, lesson_id):
+        lesson = self._lesson(lesson_id)
+        if not lesson:
+            return Response({"book": None})
+        if not self._member(lesson, request.user):
+            raise PermissionDenied("Join this lesson before viewing the shared book.")
+        share = LessonBookShare.objects.select_related("book", "book__subject", "book__teacher").filter(lesson=lesson, is_active=True).first()
+        if not share or not share.book or not share.book.is_active:
+            return Response({"book": None})
+        return Response({"book": LibraryBookSerializer(share.book).data, "shared_at": share.shared_at.isoformat()})
+
+    def post(self, request, lesson_id):
+        lesson = self._lesson(lesson_id)
+        if not lesson:
+            return Response({"detail": "Lesson not found or unavailable."}, status=status.HTTP_404_NOT_FOUND)
+        if not _has_teacher_privileges(request.user):
+            raise PermissionDenied("Only the teacher can share a book.")
+        book_id = request.data.get("book_id")
+        share = LessonBookShare.objects.filter(lesson=lesson).first()
+        if not book_id:
+            if share:
+                share.is_active = False
+                share.save(update_fields=("is_active", "shared_at"))
+            meeting = getattr(lesson, "meeting", None)
+            if meeting:
+                send_livekit_data(meeting, {"type": "lesson_book", "book": None})
+            return Response({"book": None})
+        book = LibraryBook.objects.filter(id=book_id, is_active=True).first()
+        if not book:
+            return Response({"detail": "Book not found in the library."}, status=status.HTTP_404_NOT_FOUND)
+        if share:
+            share.book = book
+            share.shared_by = request.user
+            share.is_active = True
+            share.save(update_fields=("book", "shared_by", "is_active", "shared_at"))
+        else:
+            share = LessonBookShare.objects.create(lesson=lesson, book=book, shared_by=request.user)
+        meeting = getattr(lesson, "meeting", None)
+        if meeting:
+            send_livekit_data(meeting, {"type": "lesson_book", "book": LibraryBookSerializer(book).data})
+        return Response({"book": LibraryBookSerializer(book).data})
+
+
+class ClassroomFeedbackView(APIView):
+    """Feature suggestions and bug reports from learners and teachers."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request):
+        kind = str(request.data.get("kind") or "").strip().lower()
+        if kind not in ClassroomFeedback.Kind.values:
+            raise ValidationError({"kind": "Choose whether this is a suggestion or a bug report."})
+        message = str(request.data.get("message") or "").strip()
+        if len(message) < 5:
+            raise ValidationError({"message": "Tell us a little more so we can act on it."})
+        lesson = None
+        lesson_id = str(request.data.get("lesson_id") or "").strip()
+        if lesson_id:
+            lesson = LiveLesson.objects.filter(id=lesson_id).first()
+        entry = ClassroomFeedback.objects.create(
+            user=request.user,
+            lesson=lesson,
+            kind=kind,
+            message=message[:4000],
+            page=str(request.data.get("page") or "")[:160],
+        )
+        return Response({"id": str(entry.id), "detail": "Thank you. Your feedback has been sent."}, status=status.HTTP_201_CREATED)
 

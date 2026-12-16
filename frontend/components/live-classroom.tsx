@@ -25,7 +25,9 @@ import {
   type Participant,
   type Room,
 } from "livekit-client";
-import { apiRequest } from "@/lib/api";
+import { apiRequest, getAccessToken } from "@/lib/api";
+import Calculator from "./calculator";
+import FeedbackWidget from "./feedback-widget";
 import s from "./live-classroom.module.css";
 
 type ClassroomRole = "teacher" | "student";
@@ -40,6 +42,10 @@ export type LiveClassroomProps = {
   teacherIdentity: string;
   guest?: boolean;
   isFree?: boolean;
+  /** Scheduled start of the lesson (ISO string). Enables the remaining-time clock. */
+  startsAt?: string;
+  /** Scheduled lesson length in minutes. */
+  durationMinutes?: number;
   onLeave: () => void;
 };
 
@@ -64,8 +70,22 @@ type HandRaise = {
   is_mine: boolean;
 };
 
-type Panel = "chat" | "people" | null;
+type Panel = "chat" | "people" | "library" | null;
 type ComposerMode = "public" | "private" | "announcement";
+
+type LibraryBook = {
+  id: string;
+  title: string;
+  author: string;
+  description: string;
+  subject: string | null;
+  subject_name: string | null;
+  teacher_name: string;
+  original_name: string;
+  content_type: string;
+  file_size: number;
+  created_at: string;
+};
 
 function initials(name: string) {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -88,6 +108,26 @@ function formatTime(value: string) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "";
   return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+// "01:24:09" for lessons longer than an hour, otherwise "24:09".
+function formatRemaining(ms: number) {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = total % 60;
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return hours > 0 ? `${hours}:${pad(minutes)}:${pad(seconds)}` : `${minutes}:${pad(seconds)}`;
+}
+
+function formatBytes(bytes: number) {
+  if (!bytes) return "0 KB";
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function isImageBook(book: LibraryBook | null) {
+  return Boolean(book?.content_type?.startsWith("image/"));
 }
 
 export default function LiveClassroom(props: LiveClassroomProps) {
@@ -138,6 +178,8 @@ function ClassroomRoom({
   subject,
   guest = false,
   isFree = true,
+  startsAt,
+  durationMinutes,
   onLeave,
 }: LiveClassroomProps) {
   const room = useRoomContext() as Room;
@@ -175,6 +217,83 @@ function ClassroomRoom({
   // muted until they choose to turn it on.
   const [participation, setParticipation] = useState<"viewer" | "participating">("participating");
   const [cameraFacing, setCameraFacing] = useState<"user" | "environment">("user");
+  const [speakerView, setSpeakerView] = useState(false);
+  const [remainingMs, setRemainingMs] = useState<number | null>(null);
+  const [timeNotice, setTimeNotice] = useState<string | null>(null);
+  const timerNoticesRef = useRef<Set<number>>(new Set());
+  const [calculatorOpen, setCalculatorOpen] = useState(false);
+  const [sharedBook, setSharedBook] = useState<LibraryBook | null>(null);
+  const [localBook, setLocalBook] = useState<LibraryBook | null>(null);
+  const [bookOpen, setBookOpen] = useState(false);
+  const [libraryBooks, setLibraryBooks] = useState<LibraryBook[]>([]);
+  const [librarySearch, setLibrarySearch] = useState("");
+  const [libraryLoading, setLibraryLoading] = useState(false);
+  const [libraryNotice, setLibraryNotice] = useState("");
+  const [uploadingBook, setUploadingBook] = useState(false);
+  const [uploadTitle, setUploadTitle] = useState("");
+  const [uploadAuthor, setUploadAuthor] = useState("");
+  const [uploadDescription, setUploadDescription] = useState("");
+  const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const [bookFileUrl, setBookFileUrl] = useState<string | null>(null);
+  const [bookFileLoading, setBookFileLoading] = useState(false);
+  const [bookFileError, setBookFileError] = useState("");
+  const [bookFileBookId, setBookFileBookId] = useState<string | null>(null);
+  const [messageNotice, setMessageNotice] = useState<{ sender: string; text: string; id: number } | null>(null);
+  const [namePrompt, setNamePrompt] = useState(false);
+  const [nameFirst, setNameFirst] = useState("");
+  const [nameLast, setNameLast] = useState("");
+  const [nameSaving, setNameSaving] = useState(false);
+  const echoHintRef = useRef(false);
+  const lastSharedBookIdRef = useRef<string | null>(null);
+  const stageBook = localBook || sharedBook;
+
+  const lessonEndsAt = useMemo(() => {
+    if (!startsAt) return null;
+    const started = new Date(startsAt).getTime();
+    if (!Number.isFinite(started)) return null;
+    if (!durationMinutes || durationMinutes <= 0) return null;
+    return started + durationMinutes * 60_000;
+  }, [startsAt, durationMinutes]);
+
+  // Remaining lesson time, refreshed every second while the room is open.
+  useEffect(() => {
+    if (lessonEndsAt === null) {
+      setRemainingMs(null);
+      return;
+    }
+    const tick = () => setRemainingMs(lessonEndsAt - Date.now());
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [lessonEndsAt]);
+
+  useEffect(() => {
+    timerNoticesRef.current = new Set();
+    setTimeNotice(null);
+  }, [lessonEndsAt]);
+
+  // Remind the host once when 10 minutes remain and again at 5 minutes.
+  useEffect(() => {
+    if (role !== "teacher" || remainingMs === null) return;
+    const minutes = remainingMs / 60_000;
+    if (minutes <= 0) return;
+    if (minutes <= 5) {
+      if (timerNoticesRef.current.has(5)) return;
+      timerNoticesRef.current.add(5);
+      timerNoticesRef.current.add(10);
+      setTimeNotice("5 minutes left in this lesson. Wrap up and let learners know.");
+    } else if (minutes <= 10) {
+      if (timerNoticesRef.current.has(10)) return;
+      timerNoticesRef.current.add(10);
+      setTimeNotice("10 minutes left in this lesson.");
+    }
+  }, [remainingMs, role]);
+
+  useEffect(() => {
+    if (!timeNotice) return;
+    const timeout = window.setTimeout(() => setTimeNotice(null), 15_000);
+    return () => window.clearTimeout(timeout);
+  }, [timeNotice]);
 
   const chatListRef = useRef<HTMLDivElement | null>(null);
   const lastMessageIdRef = useRef<string | null>(null);
@@ -184,6 +303,10 @@ function ClassroomRoom({
   const hasMessagesRef = useRef(false);
 
   useEffect(() => {
+    if (role !== "student") {
+      setSubscribedParticipantIds(new Set());
+      return;
+    }
     if (!participants.length) {
       setSubscribedParticipantIds(new Set());
       return;
@@ -227,6 +350,241 @@ function ClassroomRoom({
     return () => { active = false; };
   }, [role, isFree]);
 
+  useEffect(() => {
+    if (role !== "student" || guest) return;
+    let active = true;
+    apiRequest<{ first_name: string; last_name: string }>("/auth/me/", {}, true)
+      .then((me) => {
+        if (!active) return;
+        if (!me.first_name?.trim() && !me.last_name?.trim()) {
+          setNameFirst(me.first_name || "");
+          setNameLast(me.last_name || "");
+          setNamePrompt(true);
+        }
+      })
+      .catch(() => undefined);
+    return () => { active = false; };
+  }, [role, guest]);
+
+  const loadLibrary = useCallback(async () => {
+    setLibraryLoading(true);
+    try {
+      const params = new URLSearchParams();
+      if (librarySearch.trim()) params.set("search", librarySearch.trim());
+      if (role === "teacher") params.set("mine", "1");
+      const query = params.toString();
+      const result = await apiRequest<{ books: LibraryBook[] }>(
+        `/classrooms/books/${query ? `?${query}` : ""}`,
+        {},
+        true
+      );
+      setLibraryBooks(result.books || []);
+    } catch (error) {
+      setLibraryNotice(error instanceof Error ? error.message : "Could not load the library.");
+    } finally {
+      setLibraryLoading(false);
+    }
+  }, [librarySearch, role]);
+
+  useEffect(() => {
+    if (panel !== "library") return;
+    const timeout = window.setTimeout(() => void loadLibrary(), 250);
+    return () => window.clearTimeout(timeout);
+  }, [panel, loadLibrary]);
+
+  const loadSharedBook = useCallback(async () => {
+    try {
+      const result = await apiRequest<{ book: LibraryBook | null }>(
+        `/classrooms/lessons/${lessonId}/book-share/`,
+        {},
+        true
+      );
+      setSharedBook(result.book || null);
+    } catch {
+      // The shared book is a convenience; keep the last known state on a transient failure.
+    }
+  }, [lessonId]);
+
+  useEffect(() => {
+    if (guest) return;
+    void loadSharedBook();
+    const timer = window.setInterval(() => void loadSharedBook(), 5000);
+    return () => window.clearInterval(timer);
+  }, [guest, loadSharedBook]);
+
+  useEffect(() => {
+    if (!sharedBook) {
+      lastSharedBookIdRef.current = null;
+      setBookOpen(false);
+      return;
+    }
+    if (lastSharedBookIdRef.current !== sharedBook.id) {
+      lastSharedBookIdRef.current = sharedBook.id;
+      setLocalBook(null);
+      setBookOpen(true);
+    }
+  }, [sharedBook]);
+
+  useEffect(() => {
+    if (!stageBook || !bookOpen || bookFileBookId === stageBook.id) return;
+    let active = true;
+    setBookFileLoading(true);
+    setBookFileError("");
+    setBookFileUrl(null);
+    const token = getAccessToken();
+    fetch(`/api/backend/classrooms/books/${stageBook.id}/file/`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      cache: "no-store",
+    })
+      .then(async (response) => {
+        if (!response.ok) throw new Error("This book could not be opened.");
+        const blob = await response.blob();
+        if (!active) return;
+        setBookFileUrl(URL.createObjectURL(blob));
+        setBookFileBookId(stageBook.id);
+      })
+      .catch((error) => {
+        if (active) setBookFileError(error instanceof Error ? error.message : "This book could not be opened.");
+      })
+      .finally(() => {
+        if (active) setBookFileLoading(false);
+      });
+    return () => { active = false; };
+  }, [stageBook, bookOpen, bookFileBookId]);
+
+  useEffect(() => {
+    return () => {
+      if (bookFileUrl) URL.revokeObjectURL(bookFileUrl);
+    };
+  }, [bookFileUrl]);
+
+  useEffect(() => {
+    if (!messageNotice) return;
+    const timeout = window.setTimeout(() => setMessageNotice(null), 6000);
+    return () => window.clearTimeout(timeout);
+  }, [messageNotice]);
+
+  const saveName = async () => {
+    const first = nameFirst.trim();
+    if (!first) {
+      showNotice("Enter your first name so your teacher can recognise you.", "warn");
+      return;
+    }
+    setNameSaving(true);
+    try {
+      await apiRequest(
+        "/auth/me/",
+        {
+          method: "PATCH",
+          body: JSON.stringify({ first_name: first, last_name: nameLast.trim() }),
+        },
+        true
+      );
+      const updatedName = [first, nameLast.trim()].filter(Boolean).join(" ");
+      await localParticipant?.setName(updatedName).catch(() => undefined);
+      setNamePrompt(false);
+      showNotice("Your name has been saved.");
+    } catch (error) {
+      showNotice(error instanceof Error ? error.message : "Could not save your name.", "error");
+    } finally {
+      setNameSaving(false);
+    }
+  };
+
+  const shareBook = async (book: LibraryBook) => {
+    try {
+      const result = await apiRequest<{ book: LibraryBook | null }>(
+        `/classrooms/lessons/${lessonId}/book-share/`,
+        { method: "POST", body: JSON.stringify({ book_id: book.id }) },
+        true
+      );
+      setSharedBook(result.book);
+      setLocalBook(null);
+      setBookOpen(true);
+      setLibraryNotice(`“${book.title}” is now on the classroom screen.`);
+    } catch (error) {
+      setLibraryNotice(error instanceof Error ? error.message : "Could not share that book.");
+    }
+  };
+
+  const stopSharingBook = async () => {
+    try {
+      await apiRequest(
+        `/classrooms/lessons/${lessonId}/book-share/`,
+        { method: "POST", body: JSON.stringify({ book_id: null }) },
+        true
+      );
+      setSharedBook(null);
+      setBookOpen(false);
+      setLibraryNotice("Book sharing stopped.");
+    } catch (error) {
+      setLibraryNotice(error instanceof Error ? error.message : "Could not stop sharing the book.");
+    }
+  };
+
+  const openLibraryBook = (book: LibraryBook) => {
+    setLocalBook(book);
+    setBookOpen(true);
+  };
+
+  const followTeacherBook = () => {
+    setLocalBook(null);
+    setBookOpen(Boolean(sharedBook));
+  };
+
+  const downloadBook = async (book: LibraryBook) => {
+    try {
+      const token = getAccessToken();
+      const response = await fetch(`/api/backend/classrooms/books/${book.id}/file/?download=1`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        cache: "no-store",
+      });
+      if (!response.ok) throw new Error("The download could not start.");
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = book.original_name || `${book.title}.pdf`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+    } catch (error) {
+      setLibraryNotice(error instanceof Error ? error.message : "The download could not start.");
+    }
+  };
+
+  const uploadBook = async () => {
+    if (!uploadFile) {
+      setLibraryNotice("Choose a PDF or image file first.");
+      return;
+    }
+    setUploadingBook(true);
+    setLibraryNotice("");
+    try {
+      const form = new FormData();
+      form.append("file", uploadFile);
+      form.append("title", uploadTitle.trim() || uploadFile.name.replace(/\.[^.]+$/, ""));
+      form.append("author", uploadAuthor.trim());
+      form.append("description", uploadDescription.trim());
+      const result = await apiRequest<{ book: LibraryBook }>(
+        "/classrooms/books/",
+        { method: "POST", body: form },
+        true
+      );
+      setUploadTitle("");
+      setUploadAuthor("");
+      setUploadDescription("");
+      setUploadFile(null);
+      setLibraryNotice(`“${result.book.title}” was added to the library.`);
+      await loadLibrary();
+    } catch (error) {
+      setLibraryNotice(error instanceof Error ? error.message : "Could not upload that book.");
+    } finally {
+      setUploadingBook(false);
+    }
+  };
+
   const teacherParticipant = useMemo(
     () => participants.find((participant) => participant.identity === teacherIdentity),
     [participants, teacherIdentity]
@@ -257,6 +615,12 @@ function ClassroomRoom({
     },
     []
   );
+
+  const remindHeadphones = useCallback(() => {
+    if (echoHintRef.current) return;
+    echoHintRef.current = true;
+    showNotice("Echo protection is on. Use headphones for the clearest classroom audio.", "info");
+  }, [showNotice]);
 
   // Ask students for microphone permission as soon as they enter the room.
   // Acquire and immediately stop a temporary track: this grants browser access
@@ -384,7 +748,10 @@ function ClassroomRoom({
     if (newest.id !== lastMessageIdRef.current) {
       lastMessageIdRef.current = newest.id;
       if (!newest.is_mine) {
-        if (panelRef.current !== "chat") setUnread((value) => value + 1);
+        if (panelRef.current !== "chat") {
+          setUnread((value) => value + 1);
+          setMessageNotice({ sender: newest.sender_name || "A participant", text: newest.text, id: Date.now() });
+        }
         if (screenShareActive) {
           setScreenShareMessage({ sender: newest.sender_name || "A participant", text: newest.text, id: Date.now() });
         }
@@ -470,6 +837,8 @@ function ClassroomRoom({
         const signal = JSON.parse(text) as { type?: string; action?: string; allow?: boolean; enabled?: boolean; reaction?: string; name?: string };
         if (signal.type === "classroom_message") {
           void loadMessages();
+        } else if (signal.type === "lesson_book") {
+          void loadSharedBook();
         } else if (signal.type === "classroom_conversations" && typeof signal.enabled === "boolean") {
           setConversationEnabled(signal.enabled);
           showNotice(signal.enabled ? "Classroom conversations are enabled." : "The teacher disabled classroom conversations.", signal.enabled ? "info" : "warn");
@@ -514,7 +883,7 @@ function ClassroomRoom({
     return () => {
       room.off(RoomEvent.DataReceived, handler);
     };
-  }, [room, loadMessages, loadHands, localParticipant, showNotice]);
+  }, [room, loadMessages, loadHands, loadSharedBook, localParticipant, showNotice]);
 
   const cameraTrackFor = useCallback(
     (identity: string) =>
@@ -541,27 +910,28 @@ function ClassroomRoom({
           !track.participant.isLocal
       )
     : undefined;
+  const localCameraTrack = localParticipant
+    ? cameraTrackFor(localParticipant.identity)
+    : undefined;
   const selectedTrack = selectedIdentity
     ? tracks.find(
         (track) =>
           track.source === Track.Source.Camera &&
           track.participant.identity === selectedIdentity &&
           !track.participant.isLocal
-      )
+      ) ??
+      (selectedIdentity === localParticipant?.identity ? localCameraTrack : undefined)
     : undefined;
   const anyRemoteCamera = tracks.find(
     (track) => track.source === Track.Source.Camera && !track.participant.isLocal
   );
-  const localCameraTrack = localParticipant
-    ? cameraTrackFor(localParticipant.identity)
-    : undefined;
   // Teachers see their own live camera as the main stage when no remote
   // screen share or learner camera has been selected. This avoids the
   // misleading "Waiting for the teacher" placeholder in the teacher view.
   const stageTrack =
     remoteScreenTrack ??
-    teacherTrack ??
     selectedTrack ??
+    teacherTrack ??
     (role === "teacher" ? localCameraTrack : undefined) ??
     (role === "teacher" ? anyRemoteCamera : undefined);
 
@@ -796,6 +1166,7 @@ function ClassroomRoom({
     try {
       const next = !micOn;
       await localParticipant.setMicrophoneEnabled(next, next ? { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } : undefined);
+      if (next) remindHeadphones();
       if (next && role === "student") setParticipation("participating");
     } catch {
       showNotice("Microphone permission is required to speak.", "error");
@@ -823,7 +1194,6 @@ function ClassroomRoom({
   };
 
   const switchTeacherCamera = async () => {
-    if (role !== "teacher") return;
     const nextFacing = cameraFacing === "user" ? "environment" : "user";
     try {
       if (camOn) {
@@ -867,6 +1237,7 @@ function ClassroomRoom({
     setInviteVisible(false);
     try {
       await localParticipant.setMicrophoneEnabled(true, { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 });
+      remindHeadphones();
       showNotice("You are now participating. You can turn your camera on when ready.");
     } catch {
       showNotice("Microphone permission is required to speak.", "error");
@@ -931,10 +1302,19 @@ function ClassroomRoom({
       : isConnecting
         ? "Connecting"
         : "Disconnected";
-  const connTone = isConnected ? "" : isReconnecting ? s.warn : s.bad;
   const localAudioQuality = String(localParticipant?.connectionQuality ?? "").toLowerCase();
+  const timerCritical = remainingMs !== null && remainingMs <= 5 * 60_000;
+  const timerWarn =
+    remainingMs !== null && remainingMs > 5 * 60_000 && remainingMs <= 10 * 60_000;
+  const timerText =
+    remainingMs === null
+      ? null
+      : remainingMs <= 0
+        ? "Time up"
+        : formatRemaining(remainingMs);
 
-  const activeTab: "chat" | "people" = panel === "people" ? "people" : "chat";
+  const activeTab: "chat" | "people" | "library" =
+    panel === "people" ? "people" : panel === "library" ? "library" : "chat";
   const stageName = stageTrack ? displayName(stageTrack.participant) : "";
   const stageIsScreen = stageTrack?.source === Track.Source.ScreenShare;
   const localName = localParticipant ? displayName(localParticipant) : "You";
@@ -952,38 +1332,127 @@ function ClassroomRoom({
   return (
     <div className={s.shell}>
       <header className={s.topbar}>
-        <div className={s.brand}>
-          <img className={s.brandMark} src="/livelearn-mark.svg" alt="LiveLearn logo" />
-          <span>LiveLearn</span>
-        </div>
+        <span className={s.logoBox} aria-hidden="true">
+          <img className={s.brandMark} src="/livelearn-mark.svg" alt="" />
+        </span>
         <div className={s.titleBlock}>
           <div className={s.title}>{title}</div>
           <div className={s.subtitle}>
-            {subject || "Live classroom"} · {role === "teacher" ? "Teacher" : "Student"}
+            <span className={s.livePill}>
+              <span className={s.liveDot} /> Live
+            </span>
+            <span className={s.subDot} aria-hidden="true">·</span>
+            <span className={s.subText}>
+              {subject || "Live classroom"} · {role === "teacher" ? "Teacher" : "Student"}
+            </span>
+            <span className={s.subDot} aria-hidden="true">·</span>
+            <span className={s.subMono}>{connLabel}</span>
+            {localAudioQuality && (
+              <>
+                <span className={s.subDot} aria-hidden="true">·</span>
+                <span className={s.subMono}>{localAudioQuality}</span>
+              </>
+            )}
           </div>
         </div>
         <div className={s.spacer} />
-        <span className={s.livePill}>
-          <span className={s.liveDot} /> Live
-        </span>
-        <span className={s.countPill}>👥 {participants.length}</span>
-        <span className={s.connPill}>
-          <span className={`${s.connDot} ${connTone}`} /> {connLabel}
-        </span>
-        {localAudioQuality && <span className={s.connPill} title="LiveKit connection quality">Network: {localAudioQuality}</span>}
-        <>{role === "teacher" && (
-          <button type="button" className={s.leaveTop} onClick={() => void handleEndLesson()} disabled={endingLesson}>
-            {endingLesson ? "Ending…" : "■ End lesson"}
+        <div className={s.topActions}>
+          {timerText && (
+            <span
+              className={`${s.timerPill} ${timerCritical ? s.timerPillCritical : timerWarn ? s.timerPillWarn : ""}`}
+              aria-label={
+                remainingMs !== null && remainingMs > 0
+                  ? `${timerText} remaining in this lesson`
+                  : "Lesson time is up"
+              }
+              title="Time remaining in this lesson"
+            >
+              <span className={`${s.ms} material-symbols-outlined`} aria-hidden="true">
+                {remainingMs !== null && remainingMs <= 0 ? "timer_off" : "timer"}
+              </span>
+              <span className={s.timerValue}>{timerText}</span>
+              {remainingMs !== null && remainingMs > 0 && (
+                <span className={s.timerLabel}>left</span>
+              )}
+            </span>
+          )}
+          <div className={s.viewGroup} role="group" aria-label="Classroom view">
+            <button
+              type="button"
+              className={`${s.viewBtn} ${speakerView ? s.viewBtnActive : ""}`}
+              aria-pressed={speakerView}
+              onClick={() => setSpeakerView(true)}
+              title="Speaker view"
+            >
+              <span className={`${s.ms} material-symbols-outlined`} aria-hidden="true">person</span>
+              <span>Speaker</span>
+            </button>
+            <button
+              type="button"
+              className={`${s.viewBtn} ${!speakerView ? s.viewBtnActive : ""}`}
+              aria-pressed={!speakerView}
+              onClick={() => setSpeakerView(false)}
+              title="Gallery view"
+            >
+              <span className={`${s.ms} material-symbols-outlined`} aria-hidden="true">grid_view</span>
+              <span>Gallery</span>
+            </button>
+          </div>
+          {role === "teacher" && (
+            <button type="button" className={s.endBtn} onClick={() => void handleEndLesson()} disabled={endingLesson}>
+              <span className={`${s.ms} material-symbols-outlined`} aria-hidden="true">stop_circle</span>
+              <span>{endingLesson ? "Ending…" : "End lesson"}</span>
+            </button>
+          )}
+          <button type="button" className={s.leaveBtn} onClick={() => void handleLeave()}>
+            <span className={`${s.ms} material-symbols-outlined`} aria-hidden="true">call_end</span>
+            <span>Leave</span>
           </button>
-        )}
-        <button type="button" className={s.leaveTop} onClick={() => void handleLeave()}>
-          ✕ <span>Leave</span>
-        </button></>
+        </div>
       </header>
 
       <div className={s.body}>
         <div className={s.stageWrap}>
           <div ref={stageRef} className={s.stage}>
+            <div className={s.stageTop}>
+              <span className={s.sharePill}>
+                <span className={`${s.ms} material-symbols-outlined`} aria-hidden="true">
+                  {bookOpen && stageBook
+                    ? "menu_book"
+                    : stageIsScreen
+                      ? "screen_share"
+                      : stageTrack
+                        ? "graphic_eq"
+                        : "videocam"}
+                </span>
+                <span className={s.sharePillText}>
+                  {bookOpen && stageBook
+                    ? `Reading · ${stageBook.title}`
+                    : stageIsScreen
+                      ? `${stageName} is sharing screen`
+                      : stageTrack
+                        ? `${stageName} is speaking`
+                        : role === "teacher"
+                          ? "You are live · camera off"
+                          : "Waiting for the host to start"}
+                </span>
+              </span>
+              <span className={s.stageRoomPill}>{participants.length} in room</span>
+            </div>
+            {timeNotice && role === "teacher" && (
+              <div className={s.timeNotice} role="status" aria-live="assertive">
+                <span className={`${s.ms} material-symbols-outlined`} aria-hidden="true">alarm</span>
+                <span className={s.timeNoticeText}>{timeNotice}</span>
+                <button
+                  type="button"
+                  className={s.timeNoticeClose}
+                  onClick={() => setTimeNotice(null)}
+                  aria-label="Dismiss time reminder"
+                >
+                  ✕
+                </button>
+              </div>
+            )}
             {role === "student" && canPublish && participation === "viewer" && inviteVisible && (
               <div className={s.banner} role="status" aria-live="polite">
                 <div className={s.bannerText}>
@@ -993,8 +1462,8 @@ function ClassroomRoom({
               </div>
             )}
 
-            {screenShareMessage && <div key={screenShareMessage.id} role="status" aria-live="polite" style={{ position: "absolute", zIndex: 40, top: 16, left: "50%", transform: "translateX(-50%)", width: "min(92%, 520px)", padding: "12px 16px", borderRadius: 14, background: "rgba(15,23,42,.94)", border: "1px solid rgba(200,241,105,.65)", color: "white", boxShadow: "0 12px 32px rgba(0,0,0,.35)", pointerEvents: "none", animation: "livelearn-message-pop .22s ease-out" }}><div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, fontWeight: 800, color: "#C8F169", letterSpacing: ".04em" }}> <span aria-hidden="true">💬</span> NEW CLASS MESSAGE</div><div style={{ marginTop: 4, fontWeight: 700 }}>{screenShareMessage.sender}</div><div style={{ marginTop: 2, fontSize: 14, lineHeight: 1.4, overflowWrap: "anywhere" }}>{screenShareMessage.text}</div></div>}
-            {reactionFeed.length > 0 && <div aria-live="polite" aria-label="Class reactions" style={{ position: "absolute", zIndex: 30, left: 16, bottom: 18, display: "grid", gap: 7, maxWidth: "min(80%, 300px)", pointerEvents: "none" }}>{reactionFeed.map((reaction) => <div key={reaction.id} style={{ display: "flex", alignItems: "center", gap: 9, padding: "8px 12px", borderRadius: 999, background: "rgba(7,10,18,.84)", border: "1px solid rgba(200,241,105,.35)", color: "white", boxShadow: "0 5px 18px rgba(0,0,0,.28)" }}><span style={{ fontSize: 25, lineHeight: 1 }}>{reaction.emoji}</span><span style={{ fontSize: 12, fontWeight: 700 }}>{reaction.name}</span></div>)}</div>}
+            {screenShareMessage && <div key={screenShareMessage.id} role="status" aria-live="polite" style={{ position: "absolute", zIndex: 40, top: 70, left: "50%", transform: "translateX(-50%)", width: "min(92%, 520px)", padding: "12px 16px", borderRadius: 14, background: "rgba(15,23,42,.94)", border: "1px solid rgba(200,241,105,.65)", color: "white", boxShadow: "0 12px 32px rgba(0,0,0,.35)", pointerEvents: "none", animation: "livelearn-message-pop .22s ease-out" }}><div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, fontWeight: 800, color: "#C8F169", letterSpacing: ".04em" }}> <span aria-hidden="true">💬</span> NEW CLASS MESSAGE</div><div style={{ marginTop: 4, fontWeight: 700 }}>{screenShareMessage.sender}</div><div style={{ marginTop: 2, fontSize: 14, lineHeight: 1.4, overflowWrap: "anywhere" }}>{screenShareMessage.text}</div></div>}
+            {reactionFeed.length > 0 && <div aria-live="polite" aria-label="Class reactions" style={{ position: "absolute", zIndex: 30, left: 16, bottom: 72, display: "grid", gap: 7, maxWidth: "min(80%, 300px)", pointerEvents: "none" }}>{reactionFeed.map((reaction) => <div key={reaction.id} style={{ display: "flex", alignItems: "center", gap: 9, padding: "8px 12px", borderRadius: 999, background: "rgba(7,10,18,.84)", border: "1px solid rgba(200,241,105,.35)", color: "white", boxShadow: "0 5px 18px rgba(0,0,0,.28)" }}><span style={{ fontSize: 25, lineHeight: 1 }}>{reaction.emoji}</span><span style={{ fontSize: 12, fontWeight: 700 }}>{reaction.name}</span></div>)}</div>}
             <style>{`@keyframes livelearn-message-pop { from { opacity: 0; transform: translate(-50%, -10px) scale(.97); } to { opacity: 1; transform: translate(-50%, 0) scale(1); } }`}</style>
             {role === "student" && !isFree && hasSubscriptionAccess === false && (
               <div className={s.subscribeOverlay} role="status">
@@ -1003,6 +1472,85 @@ function ClassroomRoom({
                   <strong>Subscribe to join</strong>
                   <span>This is a subscriber-only lesson. Activate your subscription or VIP access to watch.</span>
                   <a href="/subscription" className={s.subscribeButton}>View subscription plans</a>
+                </div>
+              </div>
+            )}
+
+            {messageNotice && panel !== "chat" && (
+              <button
+                type="button"
+                className={s.messageToast}
+                onClick={() => {
+                  setPanel("chat");
+                  setMessageNotice(null);
+                  setUnread(0);
+                }}
+                aria-label="Open chat and read the new message"
+              >
+                <span className={`${s.ms} material-symbols-outlined`} aria-hidden="true">chat</span>
+                <span className={s.messageToastBody}>
+                  <strong>{messageNotice.sender}</strong>
+                  <span>{messageNotice.text}</span>
+                </span>
+                <span className={s.messageToastAction}>Open chat</span>
+              </button>
+            )}
+
+            {bookOpen && stageBook && (
+              <div className={s.bookStage} role="region" aria-label={`Shared book: ${stageBook.title}`}>
+                <div className={s.bookStageHead}>
+                  <span className={`${s.ms} material-symbols-outlined`} aria-hidden="true">menu_book</span>
+                  <span className={s.bookStageTitle}>
+                    <strong>{stageBook.title}</strong>
+                    <span>
+                      {stageBook.author || "Class library"}
+                      {stageBook.teacher_name ? ` · ${stageBook.teacher_name}` : ""}
+                      {localBook ? " · Opened by you" : " · Shared by your teacher"}
+                    </span>
+                  </span>
+                  <div className={s.bookStageActions}>
+                    <button type="button" className={s.bookStageBtn} onClick={() => void downloadBook(stageBook)}>
+                      <span className={`${s.msSm} material-symbols-outlined`} aria-hidden="true">download</span>
+                      Download
+                    </button>
+                    {role === "teacher" && sharedBook?.id === stageBook.id && (
+                      <button type="button" className={`${s.bookStageBtn} ${s.bookStageBtnDanger}`} onClick={() => void stopSharingBook()}>
+                        <span className={`${s.msSm} material-symbols-outlined`} aria-hidden="true">stop_circle</span>
+                        Stop sharing
+                      </button>
+                    )}
+                    {localBook && sharedBook && (
+                      <button type="button" className={s.bookStageBtn} onClick={followTeacherBook}>
+                        <span className={`${s.msSm} material-symbols-outlined`} aria-hidden="true">person</span>
+                        Follow teacher
+                      </button>
+                    )}
+                    <button type="button" className={s.bookStageClose} onClick={() => setBookOpen(false)} aria-label="Close book">
+                      ✕
+                    </button>
+                  </div>
+                </div>
+                <div className={s.bookStageBody}>
+                  {bookFileLoading && (
+                    <div className={s.bookStageState}>
+                      <span className={s.bookSpinner} aria-hidden="true" />
+                      Opening {stageBook.title}…
+                    </div>
+                  )}
+                  {!bookFileLoading && bookFileError && (
+                    <div className={s.bookStageState}>
+                      <span className={`${s.ms} material-symbols-outlined`} aria-hidden="true">menu_book</span>
+                      <strong>This book could not be opened</strong>
+                      <span>{bookFileError}</span>
+                      <button type="button" className={s.bookStageBtn} onClick={() => void downloadBook(stageBook)}>Download instead</button>
+                    </div>
+                  )}
+                  {!bookFileLoading && !bookFileError && bookFileUrl && isImageBook(stageBook) && (
+                    <img className={s.bookPageImage} src={bookFileUrl} alt={stageBook.title} />
+                  )}
+                  {!bookFileLoading && !bookFileError && bookFileUrl && !isImageBook(stageBook) && (
+                    <iframe className={s.bookFrame} src={bookFileUrl} title={stageBook.title} />
+                  )}
                 </div>
               </div>
             )}
@@ -1034,11 +1582,17 @@ function ClassroomRoom({
 
             <div className={s.stageWatermark} aria-label="LiveLearn"><img src="/livelearn-mark.svg" alt="" /><span>LiveLearn</span></div>
             {stageTrack && (
-              <div className={s.stageBadge}>
-                <span>{stageIsScreen ? "🖥️" : "🎥"}</span>
-                <span className={s.stageBadgeText}>
+              <div className={s.stageHost}>
+                <span className={`${s.ms} material-symbols-outlined`} aria-hidden="true">
+                  {stageIsScreen ? "screen_share" : "graphic_eq"}
+                </span>
+                <span className={s.stageHostText}>
                   {stageName}
-                  {stageIsScreen ? " · screen" : ""}
+                  {stageIsScreen
+                    ? " · Sharing screen"
+                    : stageTrack.participant.identity === teacherIdentity
+                      ? " · Host · Speaking"
+                      : " · Speaking"}
                 </span>
               </div>
             )}
@@ -1096,7 +1650,7 @@ function ClassroomRoom({
               <button
                 type="button"
                 className={`${s.overlayBtn} ${s.overlayBtnGhost}`}
-                style={{ position: "absolute", right: 14, top: 14, zIndex: 6 }}
+                style={{ position: "absolute", right: 16, bottom: 66, zIndex: 8 }}
                 onClick={() => void room.startAudio()}
               >
                 🔊 Enable sound
@@ -1104,7 +1658,8 @@ function ClassroomRoom({
             )}
           </div>
 
-          <div className={s.thumbs}>
+          {!speakerView && (
+          <div className={s.thumbs} aria-label="Participants">
             {orderedParticipants.map((participant) => {
               const camera = cameraTrackFor(participant.identity);
               const name = displayName(participant);
@@ -1112,61 +1667,318 @@ function ClassroomRoom({
               const participantHand = hands.find(
                 (hand) => hand.user_id === participant.identity
               );
+              const quality = String(participant.connectionQuality || "unknown").toLowerCase();
+              const qualityLabel =
+                quality === "excellent" || quality === "good"
+                  ? "Good"
+                  : quality === "poor"
+                    ? "Fair"
+                    : quality === "lost"
+                      ? "Weak"
+                      : "Online";
+              const qualityIcon =
+                quality === "excellent" || quality === "good"
+                  ? "signal_cellular_alt"
+                  : quality === "poor"
+                    ? "network_wifi_2_bar"
+                    : "wifi";
               return (
                 <button
                   type="button"
                   key={participant.identity}
                   className={`${s.thumb} ${
                     selectedIdentity === participant.identity ? s.thumbActive : ""
-                  }`}
+                  } ${isTeacher ? s.thumbHost : ""}`}
                   onClick={() =>
                     setSelectedIdentity((current) =>
                       current === participant.identity ? null : participant.identity
                     )
                   }
-                  title={`Show ${name}`}
+                  title={
+                    selectedIdentity === participant.identity
+                      ? `Unpin ${name}`
+                      : `Pin ${name} to the main screen`
+                  }
+                  aria-pressed={selectedIdentity === participant.identity}
                 >
-                  {camera ? (
+                  {camera && (
                     <VideoTrack
                       trackRef={camera}
-                      className={s.stageVideo}
+                      className={s.thumbVideo}
                       muted={participant.isLocal}
                     />
-                  ) : (
-                    <span className={s.thumbAvatar}>{initials(name)}</span>
                   )}
-                  <span className={s.thumbName}>
-                    {name}
-                    {isTeacher ? " · Teacher" : ""}
-                  </span>
-                  <span className={s.thumbBadges}>
-                    {isTeacher && <span className={`${s.miniBadge} ${s.miniBadgeTeacher}`}>T</span>}
-                    {participantHand && (
-                      <span className={`${s.miniBadge} ${s.miniBadgeHand}`}>✋</span>
-                    )}
-                    <span
-                      className={`${s.miniBadge} ${
-                        participant.isMicrophoneEnabled ? "" : s.miniBadgeMuted
-                      }`}
-                    >
-                      {participant.isMicrophoneEnabled ? (
-                        <svg className={s.miniMediaIcon} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="9" y="2.5" width="6" height="12" rx="3" /><path d="M5 11.5a7 7 0 0 0 14 0" /></svg>
-                      ) : (
-                        <svg className={s.miniMediaIcon} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m3 3 18 18M9 9v3a3 3 0 0 0 5.1 2.1M15 9V5.5a3 3 0 0 0-5.7-1.3" /></svg>
-                      )}
+                  <span className={s.thumbTop}>
+                    <span className={`${s.thumbQuality} ${quality === "poor" || quality === "lost" ? s.thumbQualityBad : ""}`}>
+                      <span className={`${s.msSm} material-symbols-outlined`} aria-hidden="true">
+                        {qualityIcon}
+                      </span>
+                      {qualityLabel}
                     </span>
+                    <span className={s.thumbMedia}>
+                      {selectedIdentity === participant.identity && (
+                        <span className={`${s.msSm} material-symbols-outlined ${s.thumbPinned}`} aria-hidden="true" title="Pinned to main screen">
+                          push_pin
+                        </span>
+                      )}
+                      <span className={`${s.msSm} material-symbols-outlined`} aria-hidden="true">
+                        {camera ? "videocam" : "videocam_off"}
+                      </span>
+                      <span className={`${s.msSm} material-symbols-outlined`} aria-hidden="true">
+                        {participant.isMicrophoneEnabled ? "mic" : "mic_off"}
+                      </span>
+                    </span>
+                  </span>
+                  <span className={s.thumbBottom}>
+                    <span className={s.thumbAvatar}>{initials(name)}</span>
+                    <span className={s.thumbName} title={name}>
+                      {name}
+                      {isTeacher ? " (Host)" : participant.isLocal ? " (You)" : ""}
+                    </span>
+                    {participantHand && (
+                      <span className={s.thumbHand} title="Hand raised" aria-label="Hand raised">✋</span>
+                    )}
+                    {subscribedParticipantIds.has(participant.identity) && (
+                      <span className={s.thumbTick} title="Active subscriber or VIP" aria-label="Subscribed learner">✓</span>
+                    )}
                   </span>
                 </button>
               );
             })}
           </div>
+          )}
+
+          <div className={s.controls}>
+            <div className={s.dockGroup}>
+              <button
+                type="button"
+                className={`${s.control} ${micOn ? s.controlOn : s.controlOff} ${
+                  !canUseMedia ? s.controlDisabled : ""
+                }`}
+                onClick={() => void toggleMic()}
+                aria-label={
+                  canUseMedia ? (micOn ? "Mute microphone" : "Turn on microphone") : "Microphone unavailable"
+                }
+                title={
+                  canUseMedia
+                    ? micOn
+                      ? "Mute microphone"
+                      : "Turn on microphone"
+                    : "The teacher must invite you to speak"
+                }
+              >
+                <span className={`${s.ms} material-symbols-outlined`} aria-hidden="true">
+                  {micOn ? "mic" : "mic_off"}
+                </span>
+                <span className={s.controlLabel}>
+                  {canUseMedia ? (micOn ? "Mute" : "Unmute") : "Muted"}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                className={`${s.control} ${camOn ? s.controlOn : s.controlOff} ${
+                  !canUseMedia ? s.controlDisabled : ""
+                }`}
+                onClick={() => void toggleCamera()}
+                title={
+                  canUseMedia
+                    ? camOn
+                      ? "Turn off camera"
+                      : "Turn on camera"
+                    : "The teacher must invite you to use your camera"
+                }
+                aria-label={camOn ? "Turn off camera" : "Turn on camera"}
+              >
+                <span className={`${s.ms} material-symbols-outlined`} aria-hidden="true">
+                  {camOn ? "videocam" : "videocam_off"}
+                </span>
+                <span className={s.controlLabel}>{camOn ? "Stop video" : "Start video"}</span>
+              </button>
+              <button
+                type="button"
+                className={`${s.control} ${!canUseMedia ? s.controlDisabled : ""}`}
+                onClick={() => void switchTeacherCamera()}
+                title={cameraFacing === "user" ? "Switch to back camera" : "Switch to front camera"}
+                aria-label={cameraFacing === "user" ? "Switch to back camera" : "Switch to front camera"}
+              >
+                <span className={`${s.ms} material-symbols-outlined`} aria-hidden="true">
+                  cameraswitch
+                </span>
+                <span className={s.controlLabel}>Flip</span>
+              </button>
+            </div>
+
+            <div className={s.dockGroup}>
+              <button
+                type="button"
+                className={`${s.control} ${screenOn ? s.controlActive : ""} ${
+                  !canUseMedia || !screenShareSupported ? s.controlDisabled : ""
+                }`}
+                onClick={() => void toggleScreenShare()}
+                title={screenShareSupported ? "Share your screen" : "Screen sharing is not supported in this browser"}
+                aria-label={screenOn ? "Stop sharing your screen" : "Share your screen"}
+              >
+                <span className={`${s.ms} material-symbols-outlined`} aria-hidden="true">
+                  present_to_all
+                </span>
+                <span className={s.controlLabel}>{screenOn ? "Stop share" : "Share"}</span>
+              </button>
+
+              <button
+                type="button"
+                className={`${s.control} ${showReactionPicker ? s.controlActive : ""}`}
+                onClick={() => setShowReactionPicker((visible) => !visible)}
+                aria-expanded={showReactionPicker}
+                title="Send a classroom reaction"
+              >
+                <span className={`${s.ms} material-symbols-outlined`} aria-hidden="true">
+                  mood
+                </span>
+                <span className={s.controlLabel}>React</span>
+              </button>
+
+              {role === "student" && !guest && (
+                <button
+                  type="button"
+                  className={`${s.control} ${handRaised ? s.controlActive : ""}`}
+                  onClick={() => void toggleHand()}
+                  title={handRaised ? "Lower your hand" : "Raise your hand"}
+                >
+                  <span className={`${s.ms} material-symbols-outlined`} aria-hidden="true">
+                    front_hand
+                  </span>
+                  <span className={s.controlLabel}>{handRaised ? "Hand raised" : "Raise hand"}</span>
+                </button>
+              )}
+
+              {role === "teacher" && (
+                <button
+                  type="button"
+                  className={`${s.control} ${conversationEnabled ? s.controlOn : s.controlOff}`}
+                  onClick={() => void toggleConversations()}
+                  disabled={updatingConversations}
+                  title={conversationEnabled ? "Disable student conversations" : "Enable student conversations"}
+                >
+                  <span className={`${s.ms} material-symbols-outlined`} aria-hidden="true">
+                    {conversationEnabled ? "forum" : "comments_disabled"}
+                  </span>
+                  <span className={s.controlLabel}>
+                    {updatingConversations ? "Updating…" : conversationEnabled ? "Chat on" : "Chat off"}
+                  </span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                className={`${s.control} ${activeTab === "people" && panel ? s.controlActive : ""}`}
+                onClick={() => setPanel(activeTab === "people" && panel ? null : "people")}
+                title="Participants"
+                aria-label="Participants"
+              >
+                <span className={`${s.ms} material-symbols-outlined`} aria-hidden="true">
+                  group
+                </span>
+                <span className={s.controlLabel}>{participants.length}</span>
+              </button>
+
+              <button
+                type="button"
+                className={`${s.control} ${activeTab === "chat" && panel ? s.controlActive : ""}`}
+                onClick={() => setPanel(activeTab === "chat" && panel ? null : "chat")}
+                title="Chat"
+                aria-label="Chat"
+              >
+                <span className={`${s.ms} material-symbols-outlined`} aria-hidden="true">
+                  chat
+                </span>
+                <span className={s.controlLabel}>Chat</span>
+                {unread > 0 && <span className={s.badgeDot}>{unread > 9 ? "9+" : unread}</span>}
+              </button>
+
+              <button
+                type="button"
+                className={`${s.control} ${activeTab === "library" && panel ? s.controlActive : ""}`}
+                onClick={() => setPanel(activeTab === "library" && panel ? null : "library")}
+                title="Class library"
+                aria-label="Class library"
+              >
+                <span className={`${s.ms} material-symbols-outlined`} aria-hidden="true">
+                  menu_book
+                </span>
+                <span className={s.controlLabel}>Library</span>
+                {sharedBook && <span className={s.badgeDot}>1</span>}
+              </button>
+
+              <button
+                type="button"
+                className={`${s.control} ${calculatorOpen ? s.controlActive : ""}`}
+                onClick={() => setCalculatorOpen((value) => !value)}
+                title="Open calculator"
+                aria-label="Open calculator"
+                aria-pressed={calculatorOpen}
+              >
+                <span className={`${s.ms} material-symbols-outlined`} aria-hidden="true">
+                  calculate
+                </span>
+                <span className={s.controlLabel}>Calculator</span>
+              </button>
+
+              <FeedbackWidget lessonId={lessonId} compact />
+            </div>
+
+            {showReactionPicker && (
+              <div className={s.reactionPicker} role="group" aria-label="Choose a reaction">
+                {["👍", "👎", "👏", "❤️", "🎉"].map((emoji) => (
+                  <button
+                    key={emoji}
+                    type="button"
+                    className={s.reactionEmoji}
+                    onClick={() => void sendReaction(emoji)}
+                    aria-label={`Send ${emoji} reaction`}
+                  >
+                    {emoji}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
 
         <aside className={`${s.side} ${panel ? s.sideOpen : ""}`}>
           <div className={s.sideHeader}>
-            <span className={s.sideTitle}>
-              {activeTab === "people" ? `Participants (${participants.length})` : "Classroom chat"}
-            </span>
+            <div className={s.sideTabs} role="tablist" aria-label="Classroom sidebar">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "chat"}
+                className={`${s.sideTab} ${activeTab === "chat" ? s.sideTabActive : ""}`}
+                onClick={() => setPanel("chat")}
+              >
+                Chat
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "people"}
+                className={`${s.sideTab} ${activeTab === "people" ? s.sideTabActive : ""}`}
+                onClick={() => setPanel("people")}
+              >
+                Participants ({participants.length})
+                {hands.length ? <span className={s.sideHand}>✋ {hands.length}</span> : null}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "library"}
+                className={`${s.sideTab} ${activeTab === "library" ? s.sideTabActive : ""}`}
+                onClick={() => setPanel("library")}
+              >
+                Library
+                {sharedBook ? <span className={s.sideHand}>●</span> : null}
+              </button>
+            </div>
+            <span className={s.sideHd}>HD</span>
             <button
               type="button"
               className={s.closeSide}
@@ -1174,23 +1986,6 @@ function ClassroomRoom({
               onClick={() => setPanel(null)}
             >
               ✕
-            </button>
-          </div>
-
-          <div className={s.sideTabs}>
-            <button
-              type="button"
-              className={`${s.sideTab} ${activeTab === "chat" ? s.sideTabActive : ""}`}
-              onClick={() => setPanel("chat")}
-            >
-              Chat
-            </button>
-            <button
-              type="button"
-              className={`${s.sideTab} ${activeTab === "people" ? s.sideTabActive : ""}`}
-              onClick={() => setPanel("people")}
-            >
-              People {hands.length ? `· ${hands.length} ✋` : ""}
             </button>
           </div>
 
@@ -1345,12 +2140,169 @@ function ClassroomRoom({
                     className={s.sendBtn}
                     disabled={sending || guest || (!conversationEnabled && role !== "teacher") || !draft.trim()}
                     onClick={() => void sendMessage()}
+                    aria-label="Send message"
+                    title="Send message"
                   >
-                    {sending ? "…" : "Send"}
+                    <span className={`${s.ms} material-symbols-outlined`} aria-hidden="true">
+                      {sending ? "hourglass_top" : "send"}
+                    </span>
                   </button>
                 </div>
               </div>
             </>
+          ) : activeTab === "library" ? (
+            <div className={s.libraryPanel}>
+              {libraryNotice && <div className={s.libraryNotice} role="status">{libraryNotice}</div>}
+
+              {sharedBook && (
+                <div className={s.sharedBookCard}>
+                  <span className={s.sharedBookKicker}>
+                    <span className={`${s.msSm} material-symbols-outlined`} aria-hidden="true">menu_book</span>
+                    On the classroom screen
+                  </span>
+                  <strong className={s.sharedBookTitle}>{sharedBook.title}</strong>
+                  <span className={s.sharedBookMeta}>{sharedBook.author || "Class library"}</span>
+                  <div className={s.sharedBookActions}>
+                    <button
+                      type="button"
+                      className={s.sharedBookOpen}
+                      onClick={() => {
+                        setLocalBook(null);
+                        setBookOpen(true);
+                      }}
+                    >
+                      Open book
+                    </button>
+                    {localBook && (
+                      <button type="button" className={s.sharedBookFollow} onClick={followTeacherBook}>
+                        Follow teacher
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {role === "teacher" && (
+                <section className={s.libraryUpload}>
+                  <h3 className={s.librarySectionTitle}>Add a book</h3>
+                  <label className={s.libraryField}>
+                    <span>Title</span>
+                    <input
+                      value={uploadTitle}
+                      onChange={(event) => setUploadTitle(event.target.value)}
+                      maxLength={180}
+                      placeholder="e.g. A Level Physics — Mechanics"
+                    />
+                  </label>
+                  <label className={s.libraryField}>
+                    <span>Author</span>
+                    <input
+                      value={uploadAuthor}
+                      onChange={(event) => setUploadAuthor(event.target.value)}
+                      maxLength={160}
+                      placeholder="Optional"
+                    />
+                  </label>
+                  <label className={s.libraryField}>
+                    <span>Description</span>
+                    <textarea
+                      value={uploadDescription}
+                      onChange={(event) => setUploadDescription(event.target.value)}
+                      rows={2}
+                      maxLength={600}
+                      placeholder="Optional notes for learners"
+                    />
+                  </label>
+                  <label className={s.libraryFilePick}>
+                    <span className={`${s.msSm} material-symbols-outlined`} aria-hidden="true">upload_file</span>
+                    <span>{uploadFile ? uploadFile.name : "Choose a PDF or image"}</span>
+                    <input
+                      type="file"
+                      accept=".pdf,application/pdf,image/png,image/jpeg,image/webp,image/gif"
+                      onChange={(event) => {
+                        const file = event.target.files?.[0] || null;
+                        setUploadFile(file);
+                        if (file && !uploadTitle.trim()) setUploadTitle(file.name.replace(/\.[^.]+$/, ""));
+                      }}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    className={s.libraryUploadBtn}
+                    onClick={() => void uploadBook()}
+                    disabled={uploadingBook || !uploadFile}
+                  >
+                    <span className={`${s.msSm} material-symbols-outlined`} aria-hidden="true">library_add</span>
+                    {uploadingBook ? "Uploading…" : "Upload to library"}
+                  </button>
+                  <p className={s.libraryHelp}>PDF and image books up to 30 MB. Learners can download every book you share.</p>
+                </section>
+              )}
+
+              <div className={s.librarySearchRow}>
+                <span className={`${s.msSm} material-symbols-outlined`} aria-hidden="true">search</span>
+                <input
+                  className={s.librarySearch}
+                  value={librarySearch}
+                  onChange={(event) => setLibrarySearch(event.target.value)}
+                  placeholder={role === "teacher" ? "Search your uploaded books" : "Search the class library"}
+                />
+                <button type="button" className={s.libraryRefresh} onClick={() => void loadLibrary()} aria-label="Refresh library">
+                  <span className={`${s.msSm} material-symbols-outlined`} aria-hidden="true">refresh</span>
+                </button>
+              </div>
+
+              {libraryLoading ? (
+                <div className={s.libraryEmpty}>Loading the library…</div>
+              ) : libraryBooks.length ? (
+                <div className={s.libraryList}>
+                  {libraryBooks.map((book) => (
+                    <article key={book.id} className={s.libraryBook}>
+                      <span className={s.libraryBookIcon} aria-hidden="true">
+                        <span className={`${s.ms} material-symbols-outlined`}>
+                          {isImageBook(book) ? "image" : "picture_as_pdf"}
+                        </span>
+                      </span>
+                      <div className={s.libraryBookBody}>
+                        <strong className={s.libraryBookTitle}>{book.title}</strong>
+                        <span className={s.libraryBookMeta}>
+                          {book.author || "Class library"} · {formatBytes(book.file_size)}
+                          {book.teacher_name ? ` · ${book.teacher_name}` : ""}
+                        </span>
+                        <div className={s.libraryBookActions}>
+                          <button type="button" className={s.libraryBookOpen} onClick={() => openLibraryBook(book)}>
+                            Open
+                          </button>
+                          <button type="button" className={s.libraryBookAction} onClick={() => void downloadBook(book)}>
+                            Download
+                          </button>
+                          {role === "teacher" && (
+                            <button
+                              type="button"
+                              className={s.libraryBookShare}
+                              onClick={() => void shareBook(book)}
+                              disabled={sharedBook?.id === book.id}
+                            >
+                              {sharedBook?.id === book.id ? "On screen" : "Share"}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              ) : (
+                <div className={s.libraryEmpty}>
+                  <span className={`${s.ms} material-symbols-outlined`} aria-hidden="true">menu_book</span>
+                  <strong>{role === "teacher" ? "Your library is empty" : "No books yet"}</strong>
+                  <span>
+                    {role === "teacher"
+                      ? "Upload a PDF or image book and share it to the classroom screen."
+                      : "Your teacher's books will appear here when they are uploaded."}
+                  </span>
+                </div>
+              )}
+            </div>
           ) : (
             <div className={s.peopleList}>
               {orderedParticipants.map((participant) => {
@@ -1384,8 +2336,8 @@ function ClassroomRoom({
                             alignItems: "center",
                             gap: 5,
                             marginTop: 5,
-                            background: participant.connectionQuality === "excellent" || participant.connectionQuality === "good" ? "rgba(34,197,94,.14)" : participant.connectionQuality === "poor" || participant.connectionQuality === "lost" ? "rgba(239,68,68,.14)" : "rgba(148,163,184,.14)",
-                            color: participant.connectionQuality === "excellent" || participant.connectionQuality === "good" ? "#86EFAC" : participant.connectionQuality === "poor" || participant.connectionQuality === "lost" ? "#FCA5A5" : "#CBD5E1",
+                            background: participant.connectionQuality === "excellent" || participant.connectionQuality === "good" ? "rgba(0,81,60,.10)" : participant.connectionQuality === "poor" || participant.connectionQuality === "lost" ? "rgba(186,26,26,.10)" : "rgba(111,121,116,.12)",
+                            color: participant.connectionQuality === "excellent" || participant.connectionQuality === "good" ? "#00513C" : participant.connectionQuality === "poor" || participant.connectionQuality === "lost" ? "#BA1A1A" : "#52675B",
                           }}
                         >
                           <span aria-hidden="true" style={{ display: "inline-flex", alignItems: "flex-end", gap: 2, height: 14 }}>
@@ -1472,145 +2424,54 @@ function ClassroomRoom({
         </aside>
       </div>
 
-      <div className={s.controls}>
-        <button
-          type="button"
-          className={`${s.control} ${showReactionPicker ? s.controlActive : ""}`}
-          onClick={() => setShowReactionPicker((visible) => !visible)}
-          aria-expanded={showReactionPicker}
-          title="Send a classroom reaction"
-        >
-          <span className={s.controlIcon} aria-hidden="true">☺</span>
-          React
-        </button>
-        {showReactionPicker && (
-          <div role="group" aria-label="Choose a reaction" style={{ display: "flex", alignItems: "center", gap: 6, padding: 8, borderRadius: 14, background: "#172033", border: "1px solid rgba(148,163,184,.25)" }}>
-            {["👍", "👎", "👏", "❤️", "🎉"].map((emoji) => (
-              <button key={emoji} type="button" onClick={() => void sendReaction(emoji)} aria-label={`Send ${emoji} reaction`} style={{ border: 0, borderRadius: 10, padding: "8px 10px", background: "#263244", color: "white", fontSize: 22, cursor: "pointer" }}>{emoji}</button>
-            ))}
+      <Calculator open={calculatorOpen} onClose={() => setCalculatorOpen(false)} />
+
+      {namePrompt && role === "student" && !guest && (
+        <div className={s.modalBackdrop} role="dialog" aria-modal="true" aria-labelledby="name-prompt-title">
+          <div className={s.nameDialog}>
+            <div className={s.nameDialogHead}>
+              <span className={`${s.nameDialogIcon} material-symbols-outlined`} aria-hidden="true">badge</span>
+              <div>
+                <span className={s.nameDialogKicker}>Your classroom name</span>
+                <h2 id="name-prompt-title" className={s.nameDialogTitle}>Add your name</h2>
+              </div>
+            </div>
+            <p className={s.nameDialogText}>
+              Your teacher and classmates see your name on the lesson screen. Please add it before you continue.
+            </p>
+            <div className={s.nameFields}>
+              <label className={s.nameField}>
+                <span>First name</span>
+                <input
+                  value={nameFirst}
+                  onChange={(event) => setNameFirst(event.target.value)}
+                  autoComplete="given-name"
+                  maxLength={60}
+                  placeholder="e.g. Amina"
+                />
+              </label>
+              <label className={s.nameField}>
+                <span>Last name</span>
+                <input
+                  value={nameLast}
+                  onChange={(event) => setNameLast(event.target.value)}
+                  autoComplete="family-name"
+                  maxLength={60}
+                  placeholder="e.g. Nakato"
+                />
+              </label>
+            </div>
+            <div className={s.nameActions}>
+              <button type="button" className={s.nameLater} onClick={() => setNamePrompt(false)} disabled={nameSaving}>
+                Later
+              </button>
+              <button type="button" className={s.nameSave} onClick={() => void saveName()} disabled={nameSaving || !nameFirst.trim()}>
+                {nameSaving ? "Saving…" : "Save my name"}
+              </button>
+            </div>
           </div>
-        )}
-        {role === "teacher" && (
-          <button
-            type="button"
-            className={`${s.control} ${conversationEnabled ? s.controlOn : s.controlOff}`}
-            onClick={() => void toggleConversations()}
-            disabled={updatingConversations}
-            title={conversationEnabled ? "Disable student conversations" : "Enable student conversations"}
-          >
-            <span className={s.controlIcon} aria-hidden="true">
-              <svg className={s.mediaIcon} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v9a2.5 2.5 0 0 1-2.5 2.5H10l-5 4v-4.5A2.5 2.5 0 0 1 3 14V5.5" />
-                {!conversationEnabled && <path d="m4 4 16 16" />}
-              </svg>
-            </span>
-            {updatingConversations ? "Updating…" : conversationEnabled ? "Disable chat" : "Enable chat"}
-          </button>
-        )}
-        <button
-          type="button"
-          className={`${s.control} ${micOn ? s.controlOn : s.controlOff} ${
-            !canUseMedia ? s.controlDisabled : ""
-          }`}
-          onClick={() => void toggleMic()}
-          title={
-            canUseMedia
-              ? micOn
-                ? "Mute microphone"
-                : "Turn on microphone"
-              : "The teacher must invite you to speak"
-          }
-        >
-          <span className={s.controlIcon} aria-hidden="true">
-            <svg className={s.mediaIcon} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-              {micOn ? <><rect x="9" y="2.5" width="6" height="12" rx="3" /><path d="M5 11.5a7 7 0 0 0 14 0M12 18.5V22M8.5 22h7" /></> : <><path d="m3 3 18 18M9 9v3a3 3 0 0 0 5.1 2.1M15 9V5.5a3 3 0 0 0-5.7-1.3M5 11.5a7 7 0 0 0 11.7 5.2M19 11.5a7 7 0 0 1-.6 2.8M12 18.5V22M8.5 22h7" /></>}
-            </svg>
-          </span>
-        </button>
-
-
-        {role === "teacher" && (
-          <>
-            <button
-              type="button"
-              className={`${s.control} ${camOn ? s.controlOn : s.controlOff} ${
-                !canUseMedia ? s.controlDisabled : ""
-              }`}
-              onClick={() => void toggleCamera()}
-              title={camOn ? "Turn off camera" : "Turn on camera"}
-              aria-label={camOn ? "Turn off camera" : "Turn on camera"}
-            >
-              <span className={s.controlIcon} aria-hidden="true">
-                <svg className={s.mediaIcon} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                  {camOn ? <><rect x="3" y="6" width="13" height="12" rx="2.5" /><path d="m16 10 5-3v10l-5-3z" /></> : <><path d="m3 3 18 18M10.5 6H14a2 2 0 0 1 2 2v.5l5-3v13l-5-3V16a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 1-1.7" /></>}
-                </svg>
-              </span>
-            </button>
-            <button
-              type="button"
-              className={s.control}
-              onClick={() => void switchTeacherCamera()}
-              title={cameraFacing === "user" ? "Switch to back camera" : "Switch to front camera"}
-              aria-label={cameraFacing === "user" ? "Switch to back camera" : "Switch to front camera"}
-            >
-              <span className={s.controlIcon} aria-hidden="true">
-                <svg className={s.mediaIcon} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M20 7v5h-5M4 17v-5h5" /><path d="M5.6 9A7 7 0 0 1 18 6.5L20 12M4 12l2 5.5A7 7 0 0 0 18.4 15" />
-                </svg>
-              </span>
-            </button>
-          </>
-        )}
-
-        <button
-          type="button"
-          className={`${s.control} ${screenOn ? s.controlActive : ""} ${
-            !canUseMedia || !screenShareSupported ? s.controlDisabled : ""
-          }`}
-          onClick={() => void toggleScreenShare()}
-          title={screenShareSupported ? "Share your screen" : "Screen sharing is not supported in this browser"}
-        >
-          <span className={s.controlIcon}>🖥️</span>
-        </button>
-
-        {role === "student" && !guest && (
-          <button
-            type="button"
-            className={`${s.control} ${handRaised ? s.controlActive : ""}`}
-            onClick={() => void toggleHand()}
-            title={handRaised ? "Lower your hand" : "Raise your hand"}
-          >
-            <span className={s.controlIcon}>✋</span>
-          </button>
-        )}
-
-        <button
-          type="button"
-          className={`${s.control} ${activeTab === "people" && panel ? s.controlActive : ""}`}
-          onClick={() => setPanel(activeTab === "people" && panel ? null : "people")}
-          title="People"
-          aria-label="People"
-        >
-          <span className={s.controlIcon}>👥</span>
-        </button>
-
-        <button
-          type="button"
-          className={`${s.control} ${activeTab === "chat" && panel ? s.controlActive : ""}`}
-          onClick={() => setPanel(activeTab === "chat" && panel ? null : "chat")}
-          title="Chat"
-          aria-label="Chat"
-        >
-          <span className={s.controlIcon} aria-hidden="true">
-            <svg className={s.mediaIcon} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H6l-3 2v-9.5A7.5 7.5 0 0 1 10.5 4h2A7.5 7.5 0 0 1 20 11.5Z" />
-              <path d="M8 11h8M8 14.5h5" />
-            </svg>
-          </span>
-          Chat
-          {unread > 0 && <span className={s.badgeDot}>{unread > 9 ? "9+" : unread}</span>}
-        </button>
-      </div>
+        </div>
+      )}
 
       <RoomAudioRenderer />
     </div>

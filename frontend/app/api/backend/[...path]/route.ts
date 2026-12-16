@@ -38,7 +38,7 @@ async function proxy(request: Request, context: RouteContext) {
       redirect: "follow",
     });
     const responseHeaders = new Headers();
-    for (const name of ["content-type", "cache-control", "www-authenticate"]) {
+    for (const name of ["content-type", "content-disposition", "content-length", "cache-control", "www-authenticate"]) {
       const value = upstream.headers.get(name);
       if (value) responseHeaders.set(name, value);
     }

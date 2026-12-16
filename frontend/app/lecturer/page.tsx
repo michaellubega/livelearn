@@ -249,15 +249,15 @@ export default function LecturerWorkspacePage() {
                   <label className={`ll-radio${isFree ? " is-active" : ""}`}>
                     <input type="radio" name="access" checked={isFree} onChange={() => setIsFree(true)} />
                     <span>
-                      Free lesson
+                      Everyone
                       <small>Open to all learners</small>
                     </span>
                   </label>
                   <label className={`ll-radio${!isFree ? " is-active" : ""}`}>
                     <input type="radio" name="access" checked={!isFree} onChange={() => setIsFree(false)} />
                     <span>
-                      Paid lesson
-                      <small>Subscribers and VIPs only</small>
+                      Subscribers only
+                      <small>Learners need an active subscription or VIP access</small>
                     </span>
                   </label>
                 </fieldset>
@@ -286,7 +286,7 @@ export default function LecturerWorkspacePage() {
                     <div className="ll-stack" style={{ gap: 6 }}>
                       <h3 className="ll-title-md">{currentLesson.title}</h3>
                       <p className="ll-body-sm ll-muted">
-                        {currentLesson.is_general_meeting ? "General Meeting" : currentLesson.subject_name || "Subject lesson"} · {currentLesson.is_general_meeting || currentLesson.is_free ? "Open to everyone" : "Subscriber / VIP"} · {currentLesson.duration_minutes} min
+                        {currentLesson.is_general_meeting ? "General Meeting" : currentLesson.subject_name || "Subject lesson"} · {currentLesson.is_general_meeting || currentLesson.is_free ? "Open to everyone" : "Subscribers only"} · {currentLesson.duration_minutes} min
                       </p>
                     </div>
                     <Link className="ll-btn ll-btn-primary ll-btn-sm" href={`/classroom/${currentLesson.id}`}>
