@@ -22,6 +22,12 @@ export function clearTokens() {
   window.localStorage.removeItem(ACTIVITY_KEY);
 }
 
+function expireSession() {
+  if (typeof window === "undefined") return;
+  clearTokens();
+  window.dispatchEvent(new Event("livelearn:session-expired"));
+}
+
 function sessionExpiredFromInactivity() {
   if (typeof window === "undefined") return false;
   const last = Number(window.localStorage.getItem(ACTIVITY_KEY) || 0);
@@ -31,8 +37,7 @@ function sessionExpiredFromInactivity() {
 export function recordUserActivity() {
   if (typeof window === "undefined" || !getAccessToken()) return;
   if (sessionExpiredFromInactivity()) {
-    clearTokens();
-    window.dispatchEvent(new Event("livelearn:session-expired"));
+    expireSession();
     return;
   }
   window.localStorage.setItem(ACTIVITY_KEY, String(Date.now()));
@@ -48,14 +53,12 @@ export function startSessionActivityTracking() {
   );
   window.addEventListener("storage", event => {
     if (event.key === ACCESS_KEY && !event.newValue) {
-      clearTokens();
-      window.dispatchEvent(new Event("livelearn:session-expired"));
+      expireSession();
     }
   });
   window.setInterval(() => {
     if (getAccessToken() && sessionExpiredFromInactivity()) {
-      clearTokens();
-      window.dispatchEvent(new Event("livelearn:session-expired"));
+      expireSession();
     }
   }, 60_000);
 }
@@ -95,7 +98,7 @@ async function refreshAccessToken(): Promise<boolean> {
 export async function apiRequest<T>(path: string, options: RequestInit = {}, authenticated = false): Promise<T> {
   if (authenticated && typeof window !== "undefined") {
     if (sessionExpiredFromInactivity()) {
-      clearTokens();
+      expireSession();
       throw new Error("Your session expired after 2 days of inactivity. Please sign in again.");
     }
     recordUserActivity();
@@ -114,6 +117,10 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}, aut
   let response = await send();
   if (authenticated && response.status === 401 && await refreshAccessToken()) {
     response = await send();
+  }
+  if (authenticated && response.status === 401) {
+    expireSession();
+    throw new Error("Your session expired. Please sign in again.");
   }
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) {

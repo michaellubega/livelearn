@@ -4,6 +4,7 @@ import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { apiRequest, clearTokens, getAccessToken } from "@/lib/api";
+import { redirectToSignIn } from "@/lib/auth";
 import m from "./mobile.module.css";
 
 type User = {
@@ -190,7 +191,6 @@ export default function MobileAppPage() {
   const [lessons, setLessons] = useState<Lesson[]>([]);
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [tab, setTab] = useState<Tab>("home");
   const [search, setSearch] = useState("");
@@ -227,7 +227,7 @@ export default function MobileAppPage() {
 
   useEffect(() => {
     if (!getAccessToken()) {
-      setLoading(false);
+      redirectToSignIn(router, { next: "/mobile" });
       return;
     }
     let active = true;
@@ -244,18 +244,17 @@ export default function MobileAppPage() {
             if (active) setSubjects([]);
           }
         }
-      })
-      .catch((err) => {
-        clearTokens();
-        setError(err instanceof Error ? err.message : "Please sign in again.");
-      })
-      .finally(() => {
         if (active) setLoading(false);
+      })
+      .catch(() => {
+        if (!active) return;
+        clearTokens();
+        redirectToSignIn(router, { next: "/mobile", reason: "session-expired" });
       });
     return () => {
       active = false;
     };
-  }, [loadLessons]);
+  }, [loadLessons, router]);
 
   useEffect(() => {
     if (!notice) return;
@@ -328,7 +327,7 @@ export default function MobileAppPage() {
     clearTokens();
     setUser(null);
     setShowSignOut(false);
-    router.replace("/mobile");
+    router.replace("/login");
   }
 
   function openProfileEditor() {
@@ -454,11 +453,10 @@ export default function MobileAppPage() {
             </h1>
           </div>
           <div className={m.welcomePanel}>
-            {error && <div className={`${m.notice} ${m.noticeError}`}>{error}</div>}
-            <Link href="/login" className={m.gradientButton}>
+            <Link href="/login?next=%2Fmobile" className={m.gradientButton}>
               Sign in <Icon name="arrow" size={18} />
             </Link>
-            <Link href="/register" className={m.secondaryButton}>
+            <Link href="/register?next=%2Fmobile" className={m.secondaryButton}>
               Create account
             </Link>
             <div className={m.poweredBy}>

@@ -6,7 +6,8 @@ import Link from "next/link";
 import LiveClassroom from "@/components/live-classroom";
 import "@livekit/components-styles";
 import { Icon } from "@/components/ll-icons";
-import { apiRequest, getAccessToken } from "@/lib/api";
+import { apiRequest, clearTokens, getAccessToken } from "@/lib/api";
+import { redirectToSignIn } from "@/lib/auth";
 import { postAuthDestination } from "@/lib/device";
 
 type JoinDetails = {
@@ -51,8 +52,7 @@ export default function ClassroomPage() {
 
   useEffect(() => {
     if (!getAccessToken()) {
-      setError("Please sign in before joining this classroom.");
-      setLoading(false);
+      redirectToSignIn(router, { next: `/classroom/${params.lessonId}` });
       return;
     }
     setLoading(true);
@@ -62,12 +62,21 @@ export default function ClassroomPage() {
       { method: "POST" },
       true
     )
-      .then(setDetails)
-      .catch((err) =>
-        setError(err instanceof Error ? err.message : "Unable to join this classroom.")
-      )
-      .finally(() => setLoading(false));
-  }, [params.lessonId]);
+      .then((result) => {
+        setDetails(result);
+        setLoading(false);
+      })
+      .catch((err) => {
+        const detail = err instanceof Error ? err.message : "";
+        if (/token|credential|auth|session|sign in/i.test(detail)) {
+          clearTokens();
+          redirectToSignIn(router, { reason: "session-expired" });
+          return;
+        }
+        setError(detail || "Unable to join this classroom.");
+        setLoading(false);
+      });
+  }, [params.lessonId, router]);
 
   if (loading) {
     return (

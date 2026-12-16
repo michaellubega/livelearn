@@ -4,20 +4,30 @@ import { useRouter } from "next/navigation";
 import AuthShell from "@/components/auth-shell";
 import { Icon } from "@/components/ll-icons";
 import { apiRequest, saveTokens, getAccessToken, clearTokens } from "@/lib/api";
-import { postAuthDestination } from "@/lib/device";
+import { postLoginDestination, sanitizeNextPath } from "@/lib/auth";
 
 export default function LoginPage() {
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [nextPath, setNextPath] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const router = useRouter();
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    setNextPath(sanitizeNextPath(params.get("next")));
+    if (params.get("reason") === "session-expired") {
+      setNotice("Your session ended. Sign in to continue where you left off.");
+    }
+  }, []);
 
   useEffect(() => {
     let active = true;
     const token = getAccessToken();
     if (token) {
       apiRequest("/auth/me/", {}, true)
-        .then(() => { if (active) router.replace(postAuthDestination()); })
+        .then(() => { if (active) router.replace(postLoginDestination()); })
         .catch(() => { clearTokens(); });
     }
     return () => { active = false; };
@@ -34,7 +44,7 @@ export default function LoginPage() {
         body: JSON.stringify({ email: data.get("email"), password: data.get("password") }),
       });
       saveTokens(tokens.access, tokens.refresh);
-      router.push(postAuthDestination());
+      router.push(postLoginDestination());
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to sign in. Check your details.");
     } finally {
@@ -43,13 +53,14 @@ export default function LoginPage() {
   }
 
   return (
-    <AuthShell active="signin">
+    <AuthShell active="signin" next={nextPath}>
       <form onSubmit={submit} className="ll-auth-form">
         <header className="ll-stack" style={{ gap: 6 }}>
           <h2 className="ll-headline-md">Sign in to LiveLearn</h2>
           <p className="ll-body ll-muted">Enter your email and password to open your classrooms.</p>
         </header>
 
+        {notice && !error && <div className="ll-alert ll-alert-info" role="status">{notice}</div>}
         {error && <div className="ll-alert ll-alert-error" role="alert">{error}</div>}
 
         <div className="ll-field">

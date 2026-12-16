@@ -1,16 +1,22 @@
 "use client";
-import { FormEvent, useState } from "react";
+import { FormEvent, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import AuthShell from "@/components/auth-shell";
 import { Icon } from "@/components/ll-icons";
 import { apiRequest } from "@/lib/api";
+import { sanitizeNextPath } from "@/lib/auth";
 
 export default function RegisterPage() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [nextPath, setNextPath] = useState<string | null>(null);
   const router = useRouter();
+
+  useEffect(() => {
+    setNextPath(sanitizeNextPath(new URLSearchParams(window.location.search).get("next")));
+  }, []);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -31,7 +37,9 @@ export default function RegisterPage() {
           password: data.get("password"),
         }),
       });
-      router.push("/login?registered=1");
+      const params = new URLSearchParams({ registered: "1" });
+      if (nextPath) params.set("next", nextPath);
+      router.push(`/login?${params.toString()}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not create your account. Please try again.");
     } finally {
@@ -40,7 +48,7 @@ export default function RegisterPage() {
   }
 
   return (
-    <AuthShell active="register">
+    <AuthShell active="register" next={nextPath}>
       <form onSubmit={submit} className="ll-auth-form">
         <header className="ll-stack" style={{ gap: 6 }}>
           <h2 className="ll-headline-md">Create your account</h2>

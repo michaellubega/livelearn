@@ -2,7 +2,18 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { Icon } from "@/components/ll-icons";
 
-export default function AuthShell({ active, children }: { active: "signin" | "register"; children: ReactNode }) {
+export default function AuthShell({
+  active,
+  next,
+  children,
+}: {
+  active: "signin" | "register";
+  next?: string | null;
+  children: ReactNode;
+}) {
+  const query = next ? `?next=${encodeURIComponent(next)}` : "";
+  const signInHref = `/login${query}`;
+  const registerHref = `/register${query}`;
   return (
     <div className="ll-page">
       <div className="ll-auth">
@@ -45,19 +56,19 @@ export default function AuthShell({ active, children }: { active: "signin" | "re
         <main className="ll-auth-main">
           <div className="ll-auth-card">
             <div className="ll-auth-tabs" role="tablist" aria-label="Authentication mode">
-              <Link href="/login" role="tab" aria-selected={active === "signin"} className={`ll-auth-tab${active === "signin" ? " is-active" : ""}`} style={{ display: "flex", alignItems: "center", justifyContent: "center", textDecoration: "none" }}>
+              <Link href={signInHref} role="tab" aria-selected={active === "signin"} className={`ll-auth-tab${active === "signin" ? " is-active" : ""}`} style={{ display: "flex", alignItems: "center", justifyContent: "center", textDecoration: "none" }}>
                 Sign in
               </Link>
-              <Link href="/register" role="tab" aria-selected={active === "register"} className={`ll-auth-tab${active === "register" ? " is-active" : ""}`} style={{ display: "flex", alignItems: "center", justifyContent: "center", textDecoration: "none" }}>
+              <Link href={registerHref} role="tab" aria-selected={active === "register"} className={`ll-auth-tab${active === "register" ? " is-active" : ""}`} style={{ display: "flex", alignItems: "center", justifyContent: "center", textDecoration: "none" }}>
                 Create account
               </Link>
             </div>
             {children}
             <p className="ll-auth-switch">
               {active === "signin" ? (
-                <>New here? <Link href="/register">Create an account</Link></>
+                <>New here? <Link href={registerHref}>Create an account</Link></>
               ) : (
-                <>Have an account? <Link href="/login">Sign in</Link></>
+                <>Have an account? <Link href={signInHref}>Sign in</Link></>
               )}
             </p>
           </div>

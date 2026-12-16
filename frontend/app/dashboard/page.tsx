@@ -1,22 +1,25 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import AppShell from "@/components/app-shell";
 import { Icon } from "@/components/ll-icons";
 import { apiRequest, clearTokens, getAccessToken } from "@/lib/api";
+import { redirectToSignIn } from "@/lib/auth";
 
 type User = { id: string; email: string; phone_number: string; first_name: string; last_name: string; role: string; is_email_verified: boolean; is_phone_verified: boolean };
 type Lesson = { id: string; title: string; subject_name: string; starts_at: string; duration_minutes: number; is_free: boolean; status: string; teacher_name?: string };
 type Access = { has_access: boolean; is_vip: boolean };
 
 export default function DashboardPage() {
+  const router = useRouter();
   const [user, setUser] = useState<User | null>(null);
   const [message, setMessage] = useState("Loading your account…");
   const [lessons, setLessons] = useState<Lesson[]>([]);
   const [hasPaidAccess, setHasPaidAccess] = useState(false);
 
   useEffect(() => {
-    if (!getAccessToken()) { setMessage("Please sign in to view your dashboard."); return; }
+    if (!getAccessToken()) { redirectToSignIn(router, { next: "/dashboard" }); return; }
     apiRequest<User>("/auth/me/", {}, true)
       .then(async data => {
         setUser(data);
@@ -30,8 +33,16 @@ export default function DashboardPage() {
           setHasPaidAccess(access.has_access);
         }
       })
-      .catch(err => { clearTokens(); setMessage(err.message || "Your session expired. Please sign in again."); });
-  }, []);
+      .catch(err => {
+        const detail = err instanceof Error ? err.message : "";
+        if (/token|credential|auth|session|sign in/i.test(detail)) {
+          clearTokens();
+          redirectToSignIn(router, { reason: "session-expired" });
+          return;
+        }
+        setMessage(detail || "Could not load your dashboard.");
+      });
+  }, [router]);
 
   useEffect(() => {
     if (!user || user.role !== "student") return;
@@ -93,7 +104,7 @@ export default function DashboardPage() {
 
       {message && (
         <div className="ll-alert ll-alert-info">
-          {message} {message.toLowerCase().includes("sign in") && <Link href="/login">Sign in</Link>}
+          {message}
         </div>
       )}
 

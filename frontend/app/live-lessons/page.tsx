@@ -2,9 +2,11 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import AppShell from "@/components/app-shell";
 import { Icon } from "@/components/ll-icons";
 import { apiRequest, clearTokens, getAccessToken } from "@/lib/api";
+import { redirectToSignIn } from "@/lib/auth";
 
 type User = { role: string; first_name?: string; last_name?: string; email: string };
 type Lesson = {
@@ -34,6 +36,7 @@ function isLive(lesson: Lesson) {
 }
 
 export default function LiveLessonsPage() {
+  const router = useRouter();
   const [user, setUser] = useState<User | null>(null);
   const [lessons, setLessons] = useState<Lesson[]>([]);
   const [hasPaidAccess, setHasPaidAccess] = useState(false);
@@ -53,7 +56,7 @@ export default function LiveLessonsPage() {
   }, [user?.role]);
 
   useEffect(() => {
-    if (!getAccessToken()) { setMessage("Please sign in to view and join live lessons."); return; }
+    if (!getAccessToken()) { redirectToSignIn(router, { next: "/live-lessons" }); return; }
     apiRequest<User>("/auth/me/", {}, true)
       .then(async current => {
         setUser(current);
@@ -68,10 +71,15 @@ export default function LiveLessonsPage() {
         setMessage("");
       })
       .catch(error => {
-        setMessage(error instanceof Error ? error.message : "Could not load live lessons.");
-        if (/token|credential|auth/i.test(String(error))) clearTokens();
+        const detail = error instanceof Error ? error.message : "";
+        if (/token|credential|auth|session|sign in/i.test(detail)) {
+          clearTokens();
+          redirectToSignIn(router, { reason: "session-expired" });
+          return;
+        }
+        setMessage(detail || "Could not load live lessons.");
       });
-  }, []);
+  }, [router]);
 
   useEffect(() => {
     if (!user) return;
@@ -111,7 +119,7 @@ export default function LiveLessonsPage() {
 
       {message && (
         <div className="ll-alert ll-alert-info">
-          {message} {message.toLowerCase().includes("sign in") && <Link href="/login">Sign in</Link>}
+          {message}
         </div>
       )}
 

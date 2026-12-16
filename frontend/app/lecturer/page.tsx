@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import AppShell from "@/components/app-shell";
 import { Icon } from "@/components/ll-icons";
 import { apiRequest, clearTokens, getAccessToken } from "@/lib/api";
+import { redirectToSignIn } from "@/lib/auth";
 
 type User = { id: string; role: string; first_name: string; last_name: string; email: string };
 type Subject = { id: string; name: string; code: string; assigned_teacher: { id: string; name: string } | null };
@@ -63,12 +64,17 @@ export default function LecturerWorkspacePage() {
   }
 
   useEffect(() => {
-    if (!getAccessToken()) { setMessage("Please sign in with your teacher account."); return; }
+    if (!getAccessToken()) { redirectToSignIn(router, { next: "/lecturer" }); return; }
     loadWorkspace().catch(error => {
-      setMessage(error instanceof Error ? error.message : "Could not load teacher workspace.");
-      if (/token|credential|auth/i.test(String(error))) clearTokens();
+      const detail = error instanceof Error ? error.message : "";
+      if (/token|credential|auth|session|sign in/i.test(detail)) {
+        clearTokens();
+        redirectToSignIn(router, { reason: "session-expired" });
+        return;
+      }
+      setMessage(detail || "Could not load teacher workspace.");
     });
-  }, []);
+  }, [router]);
 
   useEffect(() => {
     if (!user) return;
@@ -129,7 +135,7 @@ export default function LecturerWorkspacePage() {
           <h1 className="ll-headline">Start a live lesson.</h1>
           {message && (
             <div className="ll-alert ll-alert-info" role="status">
-              {message} {message.toLowerCase().includes("sign in") && <Link className="ll-link" href="/login">Sign in</Link>}
+              {message}
             </div>
           )}
         </section>

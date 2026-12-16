@@ -3,7 +3,9 @@
 import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { apiRequest, clearTokens, getAccessToken } from "@/lib/api";
+import { redirectToSignIn } from "@/lib/auth";
 
 type Overview = { users:number; students:number; teachers:number; subjects:number; active_subjects:number; live_lessons:number; completed_lessons:number; attendance_records:number; waiting_participants:number; active_subscriptions:number; vip_students:number; pending_payments:number; completed_payments:number; active_cycle:{name:string;starts_on:string;ends_on:string}|null; generated_at:string };
 type CurrentUser = { email:string; first_name:string; last_name:string; role:string };
@@ -14,6 +16,7 @@ function Metric({label,value,detail,accent=false}:{label:string;value:number;det
 }
 
 export default function AdminDashboardPage(){
+  const router = useRouter();
   const [user,setUser]=useState<CurrentUser|null>(null);
   const [overview,setOverview]=useState<Overview|null>(null);
   const [records,setRecords]=useState<ManagedUser[]>([]);
@@ -31,12 +34,20 @@ export default function AdminDashboardPage(){
   },[]);
 
   useEffect(()=>{
-    if(!getAccessToken()){setError("Sign in with the administrator account to continue.");setLoading(false);return;}
+    if(!getAccessToken()){redirectToSignIn(router,{next:"/admin-dashboard"});return;}
     Promise.all([apiRequest<CurrentUser>("/auth/me/",{},true),refresh()])
       .then(([current])=>setUser(current))
-      .catch(err=>{setError(err.message||"The administrator workspace could not be loaded.");if(String(err.message).toLowerCase().includes("token"))clearTokens();})
+      .catch(err=>{
+        const detail=err instanceof Error?err.message:"";
+        if(/token|credential|auth|session|sign in/i.test(detail)){
+          clearTokens();
+          redirectToSignIn(router,{reason:"session-expired"});
+          return;
+        }
+        setError(detail||"The administrator workspace could not be loaded.");
+      })
       .finally(()=>setLoading(false));
-  },[refresh]);
+  },[refresh,router]);
 
   async function runAction(key:string,payload:Record<string,unknown>,success:string){
     setBusy(key);setError("");setNotice("");
@@ -68,7 +79,7 @@ export default function AdminDashboardPage(){
       <div className="admin-content" id="overview">
         <div className="admin-welcome"><div><div className="admin-eyebrow">LIVELEARN · ADMIN</div><h1>Dashboard</h1></div><button className="admin-primary-button" onClick={()=>refresh().catch(e=>setError(e.message))}>Refresh ↻</button></div>
         {loading&&<div className="admin-state">Loading…</div>}
-        {error&&<div className="admin-error"><strong>Action required</strong><p>{error}</p>{error.toLowerCase().includes("sign in")&&<Link href="/login">Go to login →</Link>}</div>}
+        {error&&<div className="admin-error"><strong>Action required</strong><p>{error}</p></div>}
         {notice&&<div className="notice" role="status">{notice}</div>}
         {overview&&<>
           <div className="admin-section-heading"><div><h2>Overview</h2></div><span className="admin-live-tag"><i/> LIVE</span></div>

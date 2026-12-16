@@ -2,9 +2,11 @@
 
 import { FormEvent, useEffect, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import AppShell from "@/components/app-shell";
 import { Icon } from "@/components/ll-icons";
 import { apiRequest, clearTokens, getAccessToken } from "@/lib/api";
+import { redirectToSignIn } from "@/lib/auth";
 
 type SubscriptionAccess = { has_access: boolean; is_vip: boolean; subscription: { starts_on: string; ends_on: string; status: string } | null };
 
@@ -17,6 +19,7 @@ type User = {
 };
 
 export default function ProfilePage() {
+  const router = useRouter();
   const [user, setUser] = useState<User | null>(null);
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
@@ -26,7 +29,7 @@ export default function ProfilePage() {
   const [subscription, setSubscription] = useState<SubscriptionAccess | null>(null);
 
   useEffect(() => {
-    if (!getAccessToken()) { setMessage("Please sign in to edit your profile."); return; }
+    if (!getAccessToken()) { redirectToSignIn(router, { next: "/profile" }); return; }
     apiRequest<User>("/auth/me/", {}, true)
       .then(data => {
         setUser(data);
@@ -43,10 +46,15 @@ export default function ProfilePage() {
         }
       })
       .catch(error => {
-        clearTokens();
-        setMessage(error.message || "Unable to load your profile. Please sign in again.");
+        const detail = error instanceof Error ? error.message : "";
+        if (/token|credential|auth|session|sign in/i.test(detail)) {
+          clearTokens();
+          redirectToSignIn(router, { reason: "session-expired" });
+          return;
+        }
+        setMessage(detail || "Unable to load your profile.");
       });
-  }, []);
+  }, [router]);
 
   async function saveProfile(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();

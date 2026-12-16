@@ -1,21 +1,22 @@
 "use client";
 
 import { useEffect } from "react";
-import { usePathname, useRouter } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { startSessionActivityTracking } from "@/lib/api";
+import { isProtectedPath, signInPath } from "@/lib/auth";
 
 export default function SessionActivity() {
   const router = useRouter();
-  const pathname = usePathname();
   useEffect(() => {
     startSessionActivityTracking();
     const onExpired = () => {
-      if (pathname !== "/login" && pathname !== "/register") {
-        router.replace("/login?reason=session-expired");
-      }
+      const pathname = window.location.pathname;
+      if (!isProtectedPath(pathname)) return;
+      const next = `${pathname}${window.location.search}${window.location.hash}`;
+      router.replace(signInPath(next, "session-expired"));
     };
     window.addEventListener("livelearn:session-expired", onExpired);
     return () => window.removeEventListener("livelearn:session-expired", onExpired);
-  }, [pathname, router]);
+  }, [router]);
   return null;
 }
