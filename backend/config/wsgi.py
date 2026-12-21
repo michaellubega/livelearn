@@ -80,6 +80,7 @@ def initialise_database():
         # choose from active subjects. Admins can add, edit, or deactivate these.
         initial_subjects = (
             ("Mathematics", "mathematics", "Mathematics classes and discussions"),
+            ("Submath", "submath", "Submath classes and discussions"),
             ("Chemistry", "chemistry", "Chemistry classes and discussions"),
             ("Biology", "biology", "Biology classes and discussions"),
             ("Physics", "physics", "Physics classes and discussions"),
