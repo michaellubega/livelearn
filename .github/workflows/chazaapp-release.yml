@@ -54,7 +54,7 @@ jobs:
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
-          channel: stable
+          flutter-version: '3.38.5'
           cache: true
           cache-dependency-path: chazaapp-source/chazaapp/pubspec.lock
 
