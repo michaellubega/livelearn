@@ -1,6 +1,10 @@
 name: Build ChazaApp Signed Android App Bundle
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/chazaapp-release.yml"
   workflow_dispatch:
 
 permissions:
