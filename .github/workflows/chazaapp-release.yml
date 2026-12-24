@@ -1,0 +1,102 @@
+name: Build ChazaApp Signed Android App Bundle
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    environment: keystore
+    steps:
+      - name: Check out LiveLearn (signing secrets)
+        uses: actions/checkout@v4
+        with:
+          path: livelearn
+
+      - name: Check out private ChazaApp source
+        uses: actions/checkout@v4
+        with:
+          repository: michaellubega/chazaapp
+          ref: main
+          token: ${{ secrets.CHAZAAPP_READ_TOKEN }}
+          path: chazaapp-source
+
+      - name: Verify required secrets are available
+        env:
+          KEYSTORE_B64: ${{ secrets.LIVELEARN_KEYSTORE_BASE64 }}
+          KEY_ALIAS: ${{ secrets.LIVELEARN_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.LIVELEARN_KEY_PASSWORD }}
+          STORE_PASSWORD: ${{ secrets.LIVELEARN_KEYSTORE_PASSWORD }}
+          REPO_TOKEN: ${{ secrets.CHAZAAPP_READ_TOKEN }}
+        run: |
+          set -e
+          for name in KEYSTORE_B64 KEY_ALIAS KEY_PASSWORD STORE_PASSWORD REPO_TOKEN; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Required secret is missing or unavailable: $name"
+              exit 1
+            fi
+          done
+          echo "All required secrets are available. Secret values are not displayed."
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+          cache-dependency-path: chazaapp-source/chazaapp/pubspec.lock
+
+      - name: Restore temporary LiveLearn signing key
+        working-directory: chazaapp-source/chazaapp
+        env:
+          KEYSTORE_B64: ${{ secrets.LIVELEARN_KEYSTORE_BASE64 }}
+          KEY_ALIAS: ${{ secrets.LIVELEARN_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.LIVELEARN_KEY_PASSWORD }}
+          STORE_PASSWORD: ${{ secrets.LIVELEARN_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          mkdir -p android/app
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > android/app/livelearn-temporary.jks
+          test -s android/app/livelearn-temporary.jks
+          cat > android/key.properties <<EOF
+          storePassword=$STORE_PASSWORD
+          keyPassword=$KEY_PASSWORD
+          keyAlias=$KEY_ALIAS
+          storeFile=app/livelearn-temporary.jks
+          EOF
+
+      - name: Install Flutter dependencies
+        working-directory: chazaapp-source/chazaapp
+        run: flutter pub get
+
+      - name: Build signed release AAB
+        working-directory: chazaapp-source/chazaapp
+        run: flutter build appbundle --release
+
+      - name: Verify AAB signature
+        working-directory: chazaapp-source/chazaapp
+        run: |
+          test -s build/app/outputs/bundle/release/app-release.aab
+          jarsigner -verify -verbose -certs build/app/outputs/bundle/release/app-release.aab >/dev/null
+
+      - name: Upload signed AAB
+        uses: actions/upload-artifact@v4
+        with:
+          name: ChazaApp-Android-Release-AAB
+          path: chazaapp-source/chazaapp/build/app/outputs/bundle/release/app-release.aab
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Remove temporary signing files
+        if: always()
+        run: |
+          rm -f chazaapp-source/chazaapp/android/key.properties
+          rm -f chazaapp-source/chazaapp/android/app/livelearn-temporary.jks
