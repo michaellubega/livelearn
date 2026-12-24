@@ -104,3 +104,5 @@ jobs:
         run: |
           rm -f chazaapp-source/chazaapp/android/key.properties
           rm -f chazaapp-source/chazaapp/android/app/livelearn-temporary.jks
+
+# Rebuild trigger after ChazaApp Kotlin compiler compatibility fix.
